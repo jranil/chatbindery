@@ -1,0 +1,25 @@
+# Output and local tools
+/dist/
+node_modules/
+coverage/
+*.log
+*.zip
+!tests/WhatsApp Chat with Test.zip
+*.crx
+*.pem
+.DS_Store
+Thumbs.db
+.env
+.env.*
+
+# Local backups and exports
+Dayfile Archive/
+ChatBindery Archive/
+*.csv
+*.dayfile
+messages.json
+last-run.json
+dayfile.json
+contacts.json
+_chat.txt
+WhatsApp Chat with *.txt

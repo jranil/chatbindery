@@ -188,6 +188,13 @@ progress {
   flex: 1;
   height: 7px;
 }
+#stop {
+  color: #983617;
+  padding: 5px 12px;
+  font-size: 13px;
+  width: auto;
+  height: 34px;
+}
 #step {
   overflow-wrap: anywhere;
 }

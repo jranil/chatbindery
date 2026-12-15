@@ -7,19 +7,32 @@
     if (!tab?.url?.startsWith('https://web.whatsapp.com/'))
       throw Error('Open WhatsApp Web in the active tab, then use the side panel.');
     const target = { tabId: tab.id };
-    await chrome.scripting.executeScript({ target, files: ['reader.js'] });
+    const [injection] = await chrome.scripting.executeScript({ target, files: ['reader.js'] });
+    // Some Chromium builds don't return the last expression of an injected file.
+    const session =
+      injection?.result ||
+      (
+        await chrome.scripting.executeScript({
+          target,
+          func: () => globalThis.DayfileReader?.session,
+        })
+      )[0]?.result;
+    if (!session) throw Error('Could not connect to WhatsApp Web. Reload the tab and try again.');
     const call = async (op, data = null) => {
+      // Send Stop independently of a pending script or attachment read.
+      if (op === 'stop' && session)
+        chrome.tabs.sendMessage(tab.id, { type: 'dayfile-stop', session }).catch(() => {});
       const [response] = await chrome.scripting.executeScript({
         target,
-        func: async (op, arg) => {
+        func: async (op, arg, session) => {
           if (location.origin !== 'https://web.whatsapp.com') return { error: 'WhatsApp Web closed.' };
           try {
-            return { value: await globalThis.DayfileReader(op, arg) };
+            return { value: await globalThis.DayfileReader(op, arg, session) };
           } catch (e) {
             return { error: e.message };
           }
         },
-        args: [op, data],
+        args: [op, data, session],
       });
       if (!response?.result || response.result.error)
         throw Error(response?.result?.error || 'WhatsApp stopped responding.');
@@ -27,7 +40,11 @@
     };
     call.onVisibility = (callback) => {
       const listen = (message, sender) => {
-        if (sender.tab?.id === tab.id && message?.type === 'dayfile-visibility')
+        if (
+          sender.tab?.id === tab.id &&
+          message?.type === 'dayfile-visibility' &&
+          message.session === session
+        )
           callback(message.hidden);
       };
       chrome.runtime.onMessage.addListener(listen);
@@ -61,7 +78,7 @@
       this.hidden = false;
       this.update = (label) => {
         this.label = label;
-        if (!this.hidden) update(label);
+        if (!this.hidden && !this.stopped) update(label);
       };
       this.unsubscribe = call.onVisibility?.((hidden) => {
         if (this.stopped || this.hidden === hidden) return;
@@ -88,16 +105,27 @@
       };
     }
     stop() {
+      if (this.stopped) return;
       this.stopped = true;
       this.session.abort();
       this.active?.abort();
+      this.canSkip(false);
       this.call('stop').catch(() => {});
     }
     async close() {
       this.unsubscribe?.();
       const done = this.call('end').catch(() => {});
-      // A frozen tab may not execute any scripts until it is foregrounded.
-      if (!this.stopped || !this.hidden) await done;
+      // Cleanup is scoped to this reader. A hung tab must never hold the folder lock.
+      if (!this.stopped) {
+        let timer;
+        await Promise.race([
+          done,
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, 500);
+          }),
+        ]);
+        clearTimeout(timer);
+      }
       this.hidden = false;
     }
     skip() {
@@ -108,7 +136,7 @@
       signal.throwIfAborted();
       let timer, abort;
       const interrupt = new Promise((_, reject) => {
-        abort = () => reject(Error('Skipped by user.'));
+        abort = () => reject(signal.reason);
         signal.addEventListener('abort', abort, { once: true });
         this.watchRead = () => {
           clearTimeout(timer);
@@ -119,7 +147,9 @@
         this.watchRead();
       });
       try {
-        return await Promise.race([this.call(op, data), interrupt]);
+        const value = await Promise.race([this.call(op, data), interrupt]);
+        signal.throwIfAborted();
+        return value;
       } finally {
         clearTimeout(timer);
         this.watchRead = null;
@@ -152,10 +182,26 @@
       }
     }
     async capture(t, rescan, progress) {
-      const { group, announcement } = await this.read('open', {
-        ...t,
-        skipAnnouncements: this.store.options.skipAnnouncements !== false,
-      });
+      const open = (item) =>
+        this.read('open', {
+          ...item,
+          skipAnnouncements: this.store.options.skipAnnouncements !== false,
+        });
+      let opened;
+      try {
+        opened = await open(t);
+      } catch (e) {
+        // Incoming messages reorder the virtual list while other chats are open.
+        // Never guess a new index for names that aren't unique.
+        if (e.message !== 'Chat moved or disappeared.' || t.duplicate) throw e;
+        this.update(progress + ' · Finding chat…');
+        const list = await this.read('list', t.area);
+        const match = list.items.filter((item) => item.name === t.name);
+        if (match.length !== 1 || match[0].duplicate) throw e;
+        if (match[0].announcement && this.store.options.skipAnnouncements !== false) return null;
+        opened = await open(match[0]);
+      }
+      const { group, announcement } = opened;
       if (announcement) return null;
       let c,
         existing,
@@ -163,7 +209,8 @@
         coverage = '',
         phone = false,
         stalled = 0,
-        repair = false,
+        boundary,
+        previousGap = false,
         disjoint = false;
       const seen = new Map(),
         pending = new Set(),
@@ -209,8 +256,21 @@
           const old = A.findChat(this.store.chats, t, batch);
           c = old ? { ...old } : this.store.startChat(t, group || batch.some((m) => m.group));
           c.archived = t.area === 'archived';
-          repair = c.renderedRows === false || (!c.renderedRows && c.messages.some((m) => m.unknown));
           existing = new Map(c.messages.map((m) => [m.id, m]));
+          // A deleted last message must not force a full scan. Use real, recent
+          // web IDs, never timestamps, pending rows or manually attached files.
+          const draft = c.coverage === 'Interrupted · retry';
+          const legacy = c.renderedRows == null && c.messages.some((m) => m.unknown);
+          if (!rescan && !draft && !legacy && old) {
+            const tail = c.recentWeb || c.messages.slice(-32).map((m) => m.id);
+            boundary = new Set(
+              tail.filter(
+                (id) => existing.has(id) && !existing.get(id).unknown && !id.startsWith('file:'),
+              ),
+            );
+            if (c.lastWeb && existing.has(c.lastWeb) && !existing.get(c.lastWeb).unknown)
+              boundary.add(c.lastWeb);
+          }
         }
         const order = snap.order || batch.map((m) => m.id);
         if (previous && !order.some((id) => previous.ids.has(id))) disjoint = true;
@@ -254,7 +314,8 @@
         }
         this.update(progress + ' · ' + seen.size.toLocaleString() + ' messages · page ' + (page + 1));
         phone ||= snap.phone;
-        if (!rescan && !repair && c.lastWeb && seen.has(c.lastWeb)) {
+        if (boundary && batch.some((m) => !m.unknown && boundary.has(m.id))) {
+          previousGap = c.renderedRows === false;
           coverage = c.coverage || 'Reached previous backup';
           break;
         }
@@ -269,6 +330,26 @@
         previous = { ids: new Set(order), pos: snap.pos };
       }
       this.active.signal.throwIfAborted();
+      if (
+        this.store.options.profilePhones &&
+        !c.group &&
+        !group &&
+        !A.phoneNumber(c.name) &&
+        (!c.phone || rescan) &&
+        ![...seen.values()].some((m) => m.group)
+      ) {
+        this.update(progress + ' · Contact info');
+        try {
+          const number = A.phoneNumber(await this.read('profile'));
+          if (number) c.phone = number;
+        } catch (e) {
+          // A failed optional lookup should not discard a completed transcript.
+          this.active.signal.throwIfAborted();
+          if (e.message === 'Timed out reading profile.') this.call('cancel').catch(() => {});
+          this.report.errors.push(t.name + ' · Contact info unavailable.');
+        }
+      }
+      this.active.signal.throwIfAborted();
       this.canSkip(false);
       this.active = null;
       const issue = disjoint
@@ -277,7 +358,9 @@
           ? pending.size + (pending.size === 1 ? ' message' : ' messages') + ' did not load'
           : !coverage
             ? 'Scroll stopped before the top'
-            : '';
+            : previousGap
+              ? 'Older gap · rescan to retry'
+              : '';
       const partial = !!issue;
       const fresh = freshRows();
       const before = c.messages.length;
@@ -285,7 +368,28 @@
       c.renderedRows = !partial;
       c.coverage = partial ? 'History gap · rescan' : coverage;
       c.lastWeb = partial ? '' : fresh.at(-1).id;
-      const saved = await this.store.commit(c);
+      const recent = fresh
+        .filter((m) => !m.unknown)
+        .slice(-32)
+        .map((m) => m.id);
+      c.recentWeb = [...new Set([...(c.recentWeb || []), ...recent])].slice(-32);
+      const baseline = this.store.chats.find((chat) => chat.key === c.key);
+      const unchanged =
+        !rescan &&
+        baseline &&
+        before === c.messages.length &&
+        baseline.messages.length === before &&
+        baseline.coverage === c.coverage &&
+        baseline.archived === c.archived &&
+        baseline.phone === c.phone &&
+        baseline.renderedRows === c.renderedRows &&
+        baseline.lastWeb === c.lastWeb &&
+        JSON.stringify(baseline.recentWeb) === JSON.stringify(c.recentWeb) &&
+        c.messages.every(
+          (m, i) =>
+            m === baseline.messages[i] || JSON.stringify(m) === JSON.stringify(baseline.messages[i]),
+        );
+      const saved = unchanged ? baseline : await this.store.commit(c);
       return { ...A.summary(saved), added: saved.messages.length - before, partial, issue };
     }
     async run(rescan = false) {
@@ -302,10 +406,15 @@
               .filter((c) => c.source === 'web' && c.coverage !== 'Interrupted · retry')
               .map((c) => c.name),
           );
-          // Prioritize unfinished work after an interrupted run, then update prior chats.
+          // Check unread chats immediately, then unsaved chats. Don't keep
+          // retrying previously failed rows ahead of new activity on every update.
           const queue = list.items.slice();
-          if (!rescan)
-            queue.sort((a, b) => Number(savedNames.has(a.name)) - Number(savedNames.has(b.name)));
+          const failed = new Set(
+            (this.store.last?.saved ? this.store.last.errors : []).map((e) => e.split(' · ')[0]),
+          );
+          const priority = (t) =>
+            t.unread ? 0 : savedNames.has(t.name) ? 2 : failed.has(t.name) ? 3 : 1;
+          if (!rescan) queue.sort((a, b) => priority(a) - priority(b));
           for (const [i, t] of queue.entries()) {
             if (this.stopped) break;
             if (exclude.has(choice(t))) {
@@ -372,7 +481,7 @@
         await this.close();
         r.stopped = this.stopped;
         r.ended = new Date().toISOString();
-        this.update('Writing offline search…');
+        this.update('Saving index…');
         await this.store.finish(r);
       }
       return r;

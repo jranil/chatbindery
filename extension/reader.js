@@ -1,7 +1,17 @@
 // Runs in Chrome's isolated world on the selected tab. No site storage or internal APIs.
 (() => {
   'use strict';
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const session = globalThis.crypto?.randomUUID() || null;
+  const pendingTimers = new Map();
+  function sleep(ms) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingTimers.delete(timer);
+        resolve();
+      }, ms);
+      pendingTimers.set(timer, reject);
+    });
+  }
   const $ = (s, p = document) => p?.querySelector(s);
   const all = (s, p = document) => [...(p?.querySelectorAll(s) || [])];
   const visible = (e) => !!e?.getClientRects().length;
@@ -29,8 +39,21 @@
   const match = (s, p) => all(s, p).find((e) => !e.closest(ignore));
   const cleanTitle = (el) => tidy(el?.title || plain(el));
   const pane = () => $('#pane-side') || $('[data-testid=chat-list]')?.parentElement;
-  const panel = () =>
-    $('#main [data-testid=conversation-panel-messages]') || $('#main [role=application]');
+  function panel() {
+    const root = $('#main [data-testid=conversation-panel-messages]') || $('#main [role=application]');
+    // In some layouts the message list sits inside the actual scrolling viewport.
+    for (let p = root; p && p.id !== 'main'; p = p.parentElement) {
+      if (p.scrollHeight > p.clientHeight && /auto|scroll/.test(getComputedStyle(p).overflowY))
+        return p;
+    }
+    return root;
+  }
+  const reversed = (p) => getComputedStyle(p).flexDirection === 'column-reverse';
+  const position = (p) =>
+    p.scrollTop + (reversed(p) ? Math.max(0, p.scrollHeight - p.clientHeight) : 0);
+  function seek(p, y) {
+    p.scrollTop = Math.max(0, y) - (reversed(p) ? Math.max(0, p.scrollHeight - p.clientHeight) : 0);
+  }
   const title = () =>
     cleanTitle(
       $('#main header [data-testid=conversation-info-header-chat-title]') ||
@@ -41,20 +64,41 @@
     !!$('[data-testid*=subgroup],[data-testid=group-chat-profile-picture],[data-icon*=group]', e) ||
     all('svg title', e).some((t) => /(?:^|-)group(?:-|$)/.test(text(t)));
   // Use only identity markers. A mention in a recent message isn't a group type.
-  const announcementIcon = /(?:^|[-_ ])(?:announc(?:e|ement|ements)|megaphone|bullhorn)(?:[-_ ]|$)/i;
+  const announcementIcon = /(?:^|[-_ ])(?:announc(?:e|ements?|ing)|megaphone|bullhorn)(?:[-_ ]|$)/i;
   const announcementTitle =
-    /^(?:announcements?|community announcements?|اعلان[‌ ]?ها|اطلاعیه[‌ ]?ها|اعلانات|الإعلانات|إعلانات|Anuncios|Annonces|Ankündigungen)$/i;
+    /^(?:(?:community )?announcements?(?: group| chat)?|اعلان(?: ها|ات)?|اطلاعیه(?: ها)?|اطلاع رسانی|(?:ال)?[اإ]علانات(?: المجتمع)?|Anuncios|Annonces|Ankündigungen|Avisos|Comunicados)$/i;
+  function announcementLabel(value) {
+    const label = tidy(value)
+      .replace(/[\u200c\s]+/g, ' ')
+      .replace(/ي/g, 'ی');
+    return (
+      /^[📣📢]/u.test(label) ||
+      label.split(/\s*[·•|:–—]\s*|\s+-\s+|[()]/).some((s) => announcementTitle.test(s.trim()))
+    );
+  }
   function isAnnouncement(container, name) {
+    if (announcementLabel(name)) return true;
     if (!container) return false;
-    if (announcementTitle.test(tidy(name).replace(/^[📢📣\s]+/u, ''))) return true;
-    return all('[data-icon],[data-testid],svg title,[aria-label]', container).some((el) => {
-      if (el.closest('[data-testid=cell-frame-secondary],[data-testid=last-msg-status],[data-id]'))
+    return [
+      container,
+      ...all('[data-icon],[data-testid],svg title,[aria-label],[title],img[alt]', container),
+    ].some((el) => {
+      // Ignore previews and message badges even if the enclosing list row has a data-id.
+      if (
+        el.closest?.(
+          '[data-testid=cell-frame-secondary],[data-testid=last-msg-status],[data-testid*=last-message]',
+        )
+      )
         return false;
+      const icon = (el.dataset?.icon || '') + ' ' + (el.dataset?.testid || '');
       return (
-        announcementIcon.test(el.dataset.icon || '') ||
-        announcementIcon.test(el.dataset.testid || '') ||
+        announcementIcon.test(icon) ||
         (el.localName === 'title' && announcementIcon.test(text(el))) ||
-        announcementTitle.test(tidy(el.getAttribute('aria-label')))
+        announcementLabel(el.getAttribute?.('aria-label')) ||
+        announcementLabel(el.getAttribute?.('title') || el.alt) ||
+        (container.localName === 'header' &&
+          el.matches?.('[data-testid*=subtitle],[data-testid*=secondary]') &&
+          announcementLabel(text(el)))
       );
     });
   }
@@ -64,6 +108,18 @@
     stopped = false,
     inArchive = false;
   const blobs = new Map();
+  let transfer;
+  function interrupt() {
+    transfer?.abort();
+    blobs.clear();
+    current = null;
+    wake();
+    for (const [timer, reject] of pendingTimers) {
+      clearTimeout(timer);
+      reject(Error(stopped ? 'Stopped' : 'Chat skipped.'));
+    }
+    pendingTimers.clear();
+  }
   // Keep the running operation and its scroll position while the user is away.
   // Waking a cancelled read must never click a control in the next chat.
   const waiting = new Set();
@@ -72,7 +128,9 @@
     waiting.clear();
   }
   function visibility() {
-    chrome.runtime.sendMessage({ type: 'dayfile-visibility', hidden: document.hidden }).catch(() => {});
+    chrome.runtime
+      .sendMessage({ type: 'dayfile-visibility', session, hidden: document.hidden })
+      .catch(() => {});
     if (!document.hidden) wake();
   }
   async function check(token = turn) {
@@ -80,8 +138,8 @@
       visibility();
       await new Promise((resolve) => waiting.add(resolve));
     }
-    if (token !== turn) throw Error('Chat skipped.');
     if (stopped) throw Error('Stopped');
+    if (token !== turn) throw Error('Chat skipped.');
   }
   async function until(test, ms, message, token = turn) {
     for (let elapsed = 0; elapsed < ms; elapsed += 120) {
@@ -318,13 +376,28 @@
     if (t.area !== area) throw Error('Chat list changed.');
     const p = pane();
     if (!p?.clientHeight) throw Error('Widen WhatsApp Web to show the chat list.');
-    let row;
-    for (const offset of [0, -0.68, 0.68, -1.36, 1.36]) {
-      p.scrollTop = Math.max(0, t.top - p.clientHeight * (0.38 + offset));
-      await sleep(165);
-      await check(token);
-      row = rows().find((r) => same(r, t));
+    const find = () => rows().find((r) => same(r, t));
+    let row = find();
+    // Recycled sidebar rows can still be showing the previous viewport after a
+    // scroll. Recheck the target position before trying a neighboring window.
+    const center = t.top - p.clientHeight * 0.38;
+    const offsets = [
+      center,
+      center - p.clientHeight * 0.65,
+      center + p.clientHeight * 0.65,
+      center - p.clientHeight * 1.3,
+      center + p.clientHeight * 1.3,
+      0,
+      center,
+    ];
+    for (const y of offsets) {
       if (row) break;
+      p.scrollTop = Math.max(0, y);
+      for (let n = 0; n < 3 && !row; n++) {
+        await sleep(140);
+        await check(token);
+        row = find();
+      }
     }
     if (!row) throw Error('Chat moved or disappeared.');
     if (t.skipAnnouncements && row.announcement) return { announcement: true };
@@ -363,27 +436,154 @@
     await guard(token);
     if (t.skipAnnouncements && isAnnouncement($('#main header'), title()))
       return { announcement: true };
-    const latest = $(
-      '#main [data-testid="down"], #main [data-icon="down"], #main [aria-label="Scroll to bottom"]',
-    );
-    if (visible(latest) && !latest.closest('[data-id],footer,header')) {
-      press(latest.closest('button,[role=button]') || latest);
-      await sleep(380);
-      await guard(token);
-    }
-    const body = panel();
-    body.scrollTop = body.scrollHeight;
-    for (let i = 0; i < 12 && !messages(body).length; i++) await sleep(210);
-    await guard(token);
-    panel().scrollTop = panel().scrollHeight;
-    await sleep(380);
-    await guard(token);
+    await latest(token);
+    if (t.skipAnnouncements && isAnnouncement($('#main header'), title()))
+      return { announcement: true };
     return {
       group:
         row.group ||
+        row.announcement ||
+        isAnnouncement($('#main header'), title()) ||
         hasGroup($('#main header')) ||
         !!$('[data-testid=group-chat-profile-picture]', panel()),
     };
+  }
+
+  function bottomControl() {
+    return all(
+      '#main [data-testid="scroll-to-bottom"],#main [data-icon="scroll-to-bottom"],#main [data-testid="down"],#main [data-icon="down"],#main [aria-label="Scroll to bottom"],#main [aria-label="Jump to latest message"]',
+    ).find((el) => visible(el) && !el.closest('[data-id],footer,header,a,[role=menu]'));
+  }
+  async function latest(token) {
+    // A reopened conversation can initially show its old scroll position or
+    // the first unread message. Wait for the rendered tail, not just the header.
+    let last = '',
+      stable = 0,
+      jumps = 0;
+    for (let i = 0; i < 32; i++) {
+      await guard(token);
+      const p = panel();
+      const button = bottomControl();
+      if (button && jumps < 2 && (jumps === 0 || i === 9)) {
+        press(button.closest('button,[role=button]') || button);
+        jumps++;
+        stable = 0;
+      } else {
+        seek(p, p.scrollHeight - p.clientHeight);
+        const tail = messages(p).at(-1)?.dataset.id;
+        const key = tail && tail + ':' + p.scrollHeight;
+        const bottom = p.scrollHeight - p.clientHeight - position(p) < 3;
+        if (key && key === last && bottom && !pendingRows(p).length && !button) {
+          if (++stable >= 5) return;
+        } else stable = 0;
+        last = key;
+      }
+      await sleep(180);
+    }
+    await guard(token);
+    const p = panel();
+    if (bottomControl() || p.scrollHeight - p.clientHeight - position(p) > 3)
+      throw Error('Could not reach the newest messages. Retry this chat.');
+  }
+
+  // Only inspect a contact's own info panel, never message text or hidden identifiers.
+  const infoLabel =
+    /^(?:contact info(?:rmation)?|اطلاعات مخاطب|معلومات جهة الاتصال|info\.? del contacto|kontak[t]?info|infos du contact)$/i;
+  function contactDrawer() {
+    const roots = all(
+      '[data-testid="contact-info-drawer"],[data-testid="drawer-right"],[data-testid="contact-info"],[role=dialog],aside',
+    );
+    const info = roots.find(
+      (el) =>
+        visible(el) &&
+        !el.closest('#main [data-id]') &&
+        (el.matches('[data-testid="contact-info-drawer"],[data-testid="contact-info"]') ||
+          infoLabel.test(tidy(el.getAttribute('aria-label'))) ||
+          all('header,h1,h2,[role=heading]', el).some((h) => infoLabel.test(text(h)))),
+    );
+    if (info) return info;
+    // Some builds omit drawer test IDs but still expose the Contact info header.
+    const header = all('header').find(
+      (h) => visible(h) && !h.closest('#main,#side') && infoLabel.test(text(h)),
+    );
+    for (
+      let el = header?.parentElement;
+      el && el.id !== 'app' && el !== document.body;
+      el = el.parentElement
+    ) {
+      if (el.querySelector('#main,#side,#pane-side')) break;
+      if (
+        el.matches('section,aside,[role=complementary],[data-testid*=drawer]') ||
+        el.querySelector('span[dir=ltr],a[href^="tel:"],[data-testid*="phone"]')
+      )
+        return el;
+    }
+    return null;
+  }
+  function profileNumber(root) {
+    const fields = all(
+      'a[href^="tel:"],[data-testid*="phone-number"],[data-testid="contact-info-phone"],span[dir=ltr],span.selectable-text',
+      root,
+    );
+    for (const el of fields) {
+      if (
+        !visible(el) ||
+        el.closest(
+          '[data-id],[data-testid*=about],[data-testid*=status],[data-testid*=group],[data-testid*=description]',
+        )
+      )
+        continue;
+      const value = text(el).replace(/[۰-۹٠-٩]/g, (c) => String(c.charCodeAt(0) & 15));
+      const explicit = el.matches('a[href^="tel:"],[data-testid*="phone"]');
+      if (
+        (explicit || value.startsWith('+')) &&
+        /^\+?[\d ().-]+$/.test(value) &&
+        /^\+?\d{7,15}$/.test(value.replace(/[ ().-]/g, ''))
+      )
+        return value;
+    }
+    return '';
+  }
+  async function profile() {
+    const token = turn;
+    await guard(token);
+    const header = $('#main header');
+    if (!header || hasGroup(header) || contactDrawer()) return '';
+    const target =
+      $('[data-testid=conversation-info-header-chat-title]', header) ||
+      all('span[title],span[dir=auto]', header).find((el) => cleanTitle(el) === current.title);
+    if (!visible(target) || cleanTitle(target) !== current.title || target.closest('a,[role=menu]'))
+      return '';
+    const control = target.closest('button,[role=button]');
+    if (control && /call|menu|search|video/i.test(control.getAttribute('aria-label') || control.title))
+      return '';
+    let drawer;
+    try {
+      press(target);
+      for (let i = 0; i < 16; i++) {
+        await sleep(120);
+        await guard(token);
+        drawer = contactDrawer();
+        if (!drawer) continue;
+        const number = profileNumber(drawer);
+        if (number) return number;
+      }
+      return '';
+    } finally {
+      // Leave pre-existing drawers alone. Close only the one this read opened.
+      drawer ||= contactDrawer();
+      if (drawer?.isConnected && title() === cleanTitle(target)) {
+        const close = all('button,[role=button]', drawer).find(
+          (b) =>
+            visible(b) &&
+            (/^(?:Close|Back|بستن|بازگشت|إغلاق|رجوع|Cerrar|Schließen|Fermer)$/i.test(
+              b.getAttribute('aria-label') || b.title,
+            ) ||
+              !!$('[data-icon=back],[data-icon=x],[data-testid=back],[data-icon=close]', b)),
+        );
+        if (close) press(close);
+      }
+    }
   }
 
   const dayLabels =
@@ -499,9 +699,9 @@
       }
     } else if (older) {
       const first = messageRows(p)[0]?.dataset.id;
-      const pos = p.scrollTop;
+      const pos = position(p);
       const prior = new Set(messages(p).map((el) => el.dataset.id));
-      p.scrollTop = Math.max(0, pos - p.clientHeight * 0.58);
+      seek(p, pos - p.clientHeight * 0.58);
       await sleep(350);
       await guard(token);
       p = panel();
@@ -509,21 +709,25 @@
       // reporting a genuine gap. Don't scroll past the original position.
       if (prior.size && !messages(p).some((el) => prior.has(el.dataset.id))) {
         await settle(p, token);
-        if (p.scrollTop < pos && !messages(p).some((el) => prior.has(el.dataset.id))) {
-          p.scrollTop = Math.min(pos, p.scrollTop + p.clientHeight * 0.28);
+        if (position(p) < pos && !messages(p).some((el) => prior.has(el.dataset.id))) {
+          seek(p, Math.min(pos, position(p) + p.clientHeight * 0.28));
           await sleep(320);
           await guard(token);
           p = panel();
         }
       }
-      if (p.scrollTop <= 2) {
-        for (let n = 0; n < 8 && messageRows(p)[0]?.dataset.id === first && p.scrollTop <= 2; n++) {
+      if (position(p) <= 2) {
+        for (let n = 0; n < 8 && messageRows(p)[0]?.dataset.id === first && position(p) <= 2; n++) {
           if (/older messages|end-to-end encrypted/i.test(p.innerText.slice(0, 170)) && n >= 2) break;
           await sleep(230);
           await guard(token);
         }
-        atEnd = p.scrollTop <= 2 && messageRows(p)[0]?.dataset.id === first;
+        atEnd = position(p) <= 2 && messageRows(p)[0]?.dataset.id === first;
       }
+    }
+    if (!older && (bottomControl() || p.scrollHeight - p.clientHeight - position(p) > 3)) {
+      await latest(token);
+      p = panel();
     }
     await settle(p, token);
     const more = all('[data-testid=read-more],[data-testid=read-more-button]', p).filter(
@@ -552,9 +756,9 @@
         .map((el) => el.dataset.id)
         .filter((id) => ids.has(id)),
       atEnd,
-      top: p.scrollTop <= 2,
+      top: position(p) <= 2,
       phone: /older messages|روی تلفن|پیام‌های قدیمی‌تر/i.test(banner),
-      pos: Math.round(p.scrollTop),
+      pos: Math.round(position(p)),
       height: p.scrollHeight,
     };
   }
@@ -564,7 +768,12 @@
     if (!source || !Number.isSafeInteger(offset) || offset < 0) return null;
     try {
       if (!source.blob) {
-        const res = await fetch(source.url, { credentials: 'omit', redirect: 'error' });
+        transfer = new AbortController();
+        const res = await fetch(source.url, {
+          credentials: 'omit',
+          redirect: 'error',
+          signal: transfer.signal,
+        });
         if (!res.ok) return null;
         source.blob = await res.blob();
       }
@@ -588,31 +797,33 @@
     open,
     page,
     chunk,
-    cancel: () => {
+    profile,
+    cancel() {
       turn++;
-      current = null;
-      blobs.clear();
-      wake();
+      interrupt();
     },
     back,
-    stop: () => {
+    stop() {
       stopped = true;
-      blobs.clear();
-      wake();
+      interrupt();
     },
-    end: () => {
-      turn++;
-      stopped = true;
+    end() {
+      methods.stop();
       document.removeEventListener('visibilitychange', visibility);
-      wake();
-      blobs.clear();
-      current = null;
+      globalThis.chrome?.runtime?.onMessage?.removeListener(onMessage);
     },
   };
+  function onMessage(message) {
+    if (message?.type === 'dayfile-stop' && message.session === session) methods.stop();
+  }
   globalThis.DayfileReader?.('end').catch(() => {});
+  globalThis.chrome?.runtime?.onMessage?.addListener(onMessage);
   document.addEventListener('visibilitychange', visibility);
-  globalThis.DayfileReader = async (op, data) => {
+  globalThis.DayfileReader = async (op, data, owner = session) => {
+    if (owner !== session) throw Error('Backup session changed.');
     if (!Object.hasOwn(methods, op)) throw Error('Unknown operation.');
     return methods[op](data);
   };
+  globalThis.DayfileReader.session = session;
+  return session;
 })();

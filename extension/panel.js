@@ -9,6 +9,7 @@
     handle,
     busy = false,
     job,
+    controller,
     previousQuery = '',
     thread = '',
     tab = 'all',
@@ -50,6 +51,7 @@
     set('#alert', '');
     progress('Opening folder…');
     $('#actions').hidden = true;
+    $('#report').hidden = true;
     $('#progress').hidden = false;
     document.querySelectorAll('[data-lock]').forEach((b) => (b.disabled = true));
     try {
@@ -61,7 +63,7 @@
       catchError(err);
     } finally {
       busy = false;
-      job = null;
+      job = controller = null;
       canSkip(false);
       document.querySelectorAll('[data-lock]').forEach((b) => (b.disabled = false));
       $('#stop').hidden = $('#progress').hidden = true;
@@ -113,7 +115,7 @@
     });
   }
   function when(at) {
-    const label = A.displayDate(at, store.options.layout);
+    const label = A.displayDate(at);
     return label
       ? `<time datetime="${e(at)}" dir="ltr">${e(label)}</time>`
       : '<time title="Date unavailable">—</time>';
@@ -154,14 +156,10 @@
     for (const c of phone) add('Older history on phone', c.name);
     for (const c of r.results)
       if (c.warnings) add('Missing or incomplete messages', c.name + ' (' + c.warnings + ')');
-    const lines = [
-      A.displayDate(A.localTime(r.ended), store.options.layout),
-      r.listed + ' listed',
-      r.skipped + ' excluded',
-    ];
+    const lines = [A.displayDate(A.localTime(r.ended)), r.listed + ' listed', r.skipped + ' excluded'];
     $('#details').innerHTML =
       '<div>' +
-      e(lines.join(' · ')) +
+      e(lines.filter(Boolean).join(' · ')) +
       '</div>' +
       [...groups]
         .map(([reason, names]) =>
@@ -218,19 +216,26 @@
   const filters = () => ({ tab, thread, query: $('#query').value, order: $('#sort').value });
   function exportDialog() {
     const state = filters();
-    const scoped = !!thread || !!state.query || tab !== 'all';
+    const scoped = !!thread || !!state.query || !['all', 'contacts'].includes(tab);
     const contactView = !thread && tab === 'contacts';
     modal(
       'Export CSV',
       `<label>Include<select id="scope">
       ${scoped ? '<option value="view">' + (thread && !state.query ? 'This chat' : contactView ? 'Matching contacts' : 'Matching messages') + '</option>' : ''}
-      <option value="messages">All messages</option><option value="contacts">All contacts</option>
+      <option value="messages">All messages</option><option value="contacts" ${contactView && !scoped ? 'selected' : ''}>All contacts</option><option value="phones">Contacts with phone numbers</option>
     </select></label><small id="estimate"></small><button id="download" class="primary">Download CSV</button>`,
     );
     let rows, kind;
     const refresh = () => {
       const scope = $('#scope').value;
-      kind = scope === 'view' ? (contactView ? 'contacts' : 'messages') : scope;
+      kind =
+        scope === 'phones'
+          ? 'contacts'
+          : scope === 'view'
+            ? contactView
+              ? 'contacts'
+              : 'messages'
+            : scope;
       const opts =
         scope === 'view'
           ? state
@@ -240,12 +245,13 @@
         order: ['most', 'least'].includes(opts.order) ? 'new' : opts.order,
         messagesOnly: true,
       });
+      if (scope === 'phones') rows = rows.filter((row) => row.phone);
       $('#estimate').textContent =
         count(rows.length, kind === 'contacts' ? 'contact' : 'message') +
         ' · UTF-8 · ' +
         (kind === 'contacts'
-          ? 'Numbers only where displayed.'
-          : 'Includes file paths. Media stays in the archive.');
+          ? num(rows.filter((row) => row.phone).length) + ' with phone numbers'
+          : 'File paths included');
       $('#download').disabled = !rows.length;
     };
     $('#scope').onchange = refresh;
@@ -296,7 +302,7 @@
         ? ''
         : count(rows.length, contacts ? 'contact' : overview ? 'chat' : c ? 'message' : 'result');
     $('#query').placeholder = contacts
-      ? 'Search names and chats'
+      ? 'Search names, numbers and chats'
       : c
         ? 'Search this chat'
         : 'Search chats, messages and files';
@@ -310,8 +316,12 @@
       : '';
     const html = rows.slice(0, limit).map((row) => {
       const { c: item, i, m, at } = row;
-      if (row.type === 'contact')
-        return `<div class="row person"><span><strong dir="auto">${e(row.name)}</strong><small dir="auto" title="${e(row.conversations.join(', '))}">${e(row.conversations.join(' · '))}</small></span><span class="qt">${num(row.total)}</span>${when(at)}</div>`;
+      if (row.type === 'contact') {
+        const chats = row.conversations.filter((name) => name !== row.name).join(' · ');
+        const phone =
+          row.phone && !A.phoneNumber(row.name) ? `<small dir="ltr">${e(row.phone)}</small>` : '';
+        return `<div class="row person"><span><strong dir="auto">${e(row.name)}</strong>${phone}${chats ? `<small dir="auto" title="${e(chats)}">${e(chats)}</small>` : ''}</span><span class="qt">${num(row.total)}</span>${when(at)}</div>`;
+      }
       if (row.type === 'chat') {
         const s = A.summary(item);
         const info = [
@@ -421,19 +431,41 @@
       return false;
     }
   }
-  async function start(rescan, opts) {
-    if (!(await webAccess())) return;
-    await write(async () => {
-      if (opts) {
-        const layoutChanged = opts.layout !== store.options.layout;
-        await store.saveOptions(opts);
-        if (layoutChanged) await store.rebuild();
-      }
+  async function start(rescan, opts, choosing = false) {
+    if (busy || !(await webAccess())) return;
+    if (dialog.open) dialog.close();
+    await locked(async () => {
+      controller = new AbortController();
+      const { signal } = controller;
+      $('#stop').hidden = $('#stop').disabled = false;
+      await access(handle);
+      signal.throwIfAborted();
+      await store.load(signal);
+      signal.throwIfAborted();
+      if (opts) await store.saveOptions(opts);
+      signal.throwIfAborted();
       progress('Connecting to WhatsApp Web…');
-      job = new A.Backup(store, await A.connectTab(), progress, canSkip);
-      $('#stop').hidden = false;
-      await job.run(rescan);
-      $('#report').open = false;
+      const call = await A.connectTab();
+      if (signal.aborted) {
+        call('end').catch(() => {});
+        return;
+      }
+      job = new A.Backup(
+        store,
+        call,
+        (label) => {
+          progress(label);
+          if (job.report.ended) $('#stop').hidden = true;
+        },
+        canSkip,
+      );
+      if (choosing) {
+        const rows = await job.choices();
+        if (!signal.aborted) select(rows);
+      } else {
+        await job.run(rescan);
+        $('#report').open = false;
+      }
     });
   }
   $('#backup').onclick = () => start(false);
@@ -442,12 +474,17 @@
     canSkip(false);
     progress('Skipping chat…');
   };
-  $('#stop').onclick = () => {
+  function stop() {
+    if (!controller || controller.signal.aborted) return;
+    $('#stop').disabled = true;
+    controller.abort();
     job?.stop();
-    progress('Stopping…');
-  };
+    progress('Stopped · Finishing local writes…');
+  }
+  $('#stop').onclick = stop;
+  window.addEventListener('pagehide', stop);
   const orderSelect = (value) =>
-    `<label>Source dates<select id="order">${[
+    `<label>WhatsApp date order<select id="order">${[
       ['auto', 'Automatic'],
       ['mdy', 'Month / Day / Year'],
       ['dmy', 'Day / Month / Year'],
@@ -458,42 +495,32 @@
       )
       .join('')}</select></label>`;
   $('#options').onclick = () => {
+    const opt = store.options;
     modal(
       'Backup options',
-      `<button class="bordered" id="select">Choose chats · ${store.options.exclude.length} excluded</button><label class="check"><input id="files" type="checkbox" ${store.options.files ? 'checked' : ''}>Save available files</label>${orderSelect(store.options.order)}<small>Match the date order in WhatsApp.</small><label>Display dates<select id="layout"><option value="ymd">YYYY-MM-DD (ISO)</option><option value="ydm">YYYY-DD-MM</option></select></label><button class="primary" id="apply">Save options</button><button id="full">Rescan older messages and files</button><button id="build">Rebuild offline HTML</button><small>Files are unencrypted. Images may be previews. Check gaps before clearing chats. <a href="privacy.html" target="_blank" rel="noopener">Privacy</a></small>`,
+      `<button class="bordered" id="select">Choose chats${opt.exclude.length ? ' · ' + opt.exclude.length + ' excluded' : ''}</button>
+      <label class="check"><input id="files" type="checkbox" ${opt.files ? 'checked' : ''}>Save available files</label>
+      <label class="check"><input id="announcements" type="checkbox" ${opt.skipAnnouncements !== false ? 'checked' : ''}>Skip announcement groups</label>
+      <label class="check"><input id="phones" type="checkbox" ${opt.profilePhones ? 'checked' : ''}>Read phone numbers from Contact info</label>
+      ${orderSelect(opt.order)}
+      <button class="primary" id="apply">Save options</button>
+      <button id="full">Rescan older messages and files</button>
+      <button id="build">Rebuild offline HTML</button>
+      <small>Files are unencrypted. Images may be previews. <a href="privacy.html" target="_blank" rel="noopener">Privacy</a></small>`,
     );
-    $('#files')
-      .closest('label')
-      .insertAdjacentHTML(
-        'afterend',
-        '<label class="check"><input id="announcements" type="checkbox">Skip announcement groups</label>',
-      );
-    $('#layout').value = store.options.layout || 'ymd';
-    $('#announcements').checked = store.options.skipAnnouncements !== false;
     const prefs = () => ({
       ...store.options,
       files: $('#files').checked,
       skipAnnouncements: $('#announcements').checked,
+      profilePhones: $('#phones').checked,
       order: $('#order').value,
-      layout: $('#layout').value,
     });
     $('#apply').onclick = () => {
-      const opt = prefs();
+      const options = prefs();
       dialog.close();
-      write(async () => {
-        const layoutChanged = opt.layout !== store.options.layout;
-        await store.saveOptions(opt);
-        if (layoutChanged) {
-          progress('Updating HTML…');
-          await store.rebuild();
-        }
-      });
+      write(() => store.saveOptions(options));
     };
-    $('#full').onclick = () => {
-      const opt = prefs();
-      dialog.close();
-      start(true, opt);
-    };
+    $('#full').onclick = () => start(true, prefs());
     $('#build').onclick = () => {
       const opt = prefs();
       dialog.close();
@@ -503,28 +530,17 @@
         await store.rebuild();
       });
     };
-    $('#select').onclick = async () => {
-      if (!(await webAccess())) return;
-      const opt = prefs();
-      dialog.close();
-      write(async () => {
-        const layoutChanged = opt.layout !== store.options.layout;
-        await store.saveOptions(opt);
-        if (layoutChanged) await store.rebuild();
-        job = new A.Backup(store, await A.connectTab(), progress);
-        $('#stop').hidden = false;
-        const rows = await job.choices();
-        select(rows);
-      });
-    };
+    $('#select').onclick = () => start(false, prefs(), true);
   };
-  function select(rows) {
+  function select(items) {
+    const rows = items.filter((t) => !t.announcement || store.options.skipAnnouncements === false);
+    const omitted = items.length - rows.length;
     const skip = new Set(store.options.exclude);
     modal(
       'Choose chats',
-      `<input id="filter" type="search" placeholder="Filter names"><div class="bar"><button class="link" id="all">Select all</button><button class="link" id="none">Deselect all</button><button class="link" id="fresh">New only</button></div><div id="picks"></div><small>New chats are included by default. Excluding a chat keeps its saved history.</small><button class="primary" id="saveChoices">Save</button>`,
+      `<input id="filter" type="search" placeholder="Filter names"><div class="bar"><button class="link" id="all">Select all</button><button class="link" id="none">Deselect all</button><button class="link" id="fresh">Unsaved only</button></div><div id="picks"></div><small>${omitted ? count(omitted, 'announcement group') + ' skipped. ' : ''}Exclusions apply to future updates. Saved history stays in the folder.</small><button class="primary" id="saveChoices">Save</button>`,
     );
-    const count = () =>
+    const updateCount = () =>
       ($('#saveChoices').textContent =
         'Save selection · ' + rows.filter((t) => !skip.has(A.choice(t))).length + ' / ' + rows.length);
     function paintChoices() {
@@ -536,16 +552,16 @@
             : '',
         )
         .join('');
-      count();
+      updateCount();
     }
     $('#filter').oninput = paintChoices;
     $('#picks').onchange = (ev) => {
       const b = ev.target;
       skip[b.checked ? 'delete' : 'add'](A.choice(rows[b.value]));
-      count();
+      updateCount();
     };
     $('#all').onclick = () => {
-      skip.clear();
+      rows.forEach((t) => skip.delete(A.choice(t)));
       paintChoices();
     };
     $('#none').onclick = () => {
@@ -553,7 +569,7 @@
       paintChoices();
     };
     $('#fresh').onclick = () => {
-      skip.clear();
+      rows.forEach((t) => skip.delete(A.choice(t)));
       for (const t of rows)
         if (
           store.chats.some((c) => c.source === 'web' && c.name === t.name && c.renderedRows !== false)

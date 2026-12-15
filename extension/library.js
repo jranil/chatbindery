@@ -5,10 +5,8 @@
   function dateKey(at) {
     return /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?)?$/.test(at) ? at : '';
   }
-  function displayDate(at, layout = 'ymd') {
-    if (!dateKey(at)) return '';
-    const iso = at.replace('T', ' ');
-    return layout === 'ydm' ? iso.replace(/^(\d{4})-(\d\d)-(\d\d)/, '$1-$3-$2') : iso;
+  function displayDate(at) {
+    return dateKey(at) ? at.replace('T', ' ') : '';
   }
   function localTime(instant) {
     const d = new Date(instant);
@@ -35,31 +33,49 @@
       return (time || tie) * (order === 'old' ? 1 : -1);
     });
   }
+  function phoneNumber(value) {
+    const raw = A.digits(A.clean(value));
+    if (!/^\+?[\d ().-]+$/.test(raw)) return '';
+    const phone = raw.replace(/[ ().-]/g, '');
+    return /^\+?\d{7,15}$/.test(phone) ? phone : '';
+  }
   function contacts(chats) {
-    const people = new Map();
-    function add(name, chat, at) {
+    const people = new Map(),
+      numbers = new Map();
+    // A shared display name alone cannot identify which number a group sender uses.
+    for (const c of chats) {
+      if (c.group) continue;
+      const phone = phoneNumber(c.phone) || phoneNumber(c.name);
+      if (!phone) continue;
+      if (!numbers.has(c.name)) numbers.set(c.name, new Set());
+      numbers.get(c.name).add(phone);
+    }
+    function add(name, chat, at, phone = '') {
       if (!name) return;
-      const person = people.get(name) || { name, conversations: new Set(), at: '' };
+      const known = numbers.get(name);
+      phone ||= phoneNumber(name) || (known?.size === 1 ? [...known][0] : '');
+      const key = JSON.stringify([name, phone]);
+      const person = people.get(key) || { name, phone, conversations: new Set(), at: '' };
       person.conversations.add(chat);
       if (dateKey(at) > person.at) person.at = at;
-      people.set(name, person);
+      people.set(key, person);
     }
     for (const c of chats) {
-      if (!c.group) add(c.name, c.name, latest(c));
-      for (const m of c.messages) if (!m.mine) add(m.sender, c.name, m.at);
+      const phone = c.group ? '' : phoneNumber(c.phone) || phoneNumber(c.name);
+      if (!c.group) add(c.name, c.name, latest(c), phone);
+      for (const m of c.messages)
+        if (!m.mine && m.sender && (!phone || phoneNumber(m.sender) !== phone))
+          add(m.sender, c.name, m.at, m.sender === c.name ? phone : '');
     }
     return sortRows(
-      [...people.values()].map(({ name, conversations, at }, i) => ({
+      [...people.values()].map(({ name, phone, conversations, at }, i) => ({
         type: 'contact',
         name,
+        phone,
         at,
         i,
         total: conversations.size,
         conversations: [...conversations],
-        phone:
-          /^\+?[\d ().-]+$/.test(A.digits(name)) && A.digits(name).replace(/\D/g, '').length >= 7
-            ? A.digits(name)
-            : '',
       })),
     );
   }
@@ -71,7 +87,12 @@
     const q = A.fold(query);
     if (!thread && tab === 'contacts')
       return sortRows(
-        contacts(chats).filter((p) => !q || A.fold([p.name, ...p.conversations].join(' ')).includes(q)),
+        contacts(chats).filter(
+          (p) =>
+            !q ||
+            A.fold([p.name, ...p.conversations].join(' ')).includes(q) ||
+            (/^\+?[\d ().-]+$/.test(q) && /\d/.test(q) && p.phone.includes(q.replace(/[ ().-]/g, ''))),
+        ),
         order,
       );
     const rows = [];
@@ -110,7 +131,7 @@
   function csvFile(rows, kind) {
     const header =
       kind === 'contacts'
-        ? ['Name', 'Phone (if displayed)', 'Last activity', 'Conversations', 'Conversation count']
+        ? ['Name', 'Phone', 'Last activity', 'Conversations', 'Conversation count']
         : [
             'Date and time',
             'Conversation',
@@ -151,6 +172,7 @@
     localTime,
     latest,
     sortRows,
+    phoneNumber,
     contacts,
     sender,
     libraryRows,

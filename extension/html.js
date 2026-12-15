@@ -86,10 +86,10 @@
       search();
     };
   }
-  function chatHTML(c, layout) {
+  function chatHTML(c) {
     const blocks = A.libraryRows([c], { thread: c.key }).map(({ m, i, at, name }) => {
       const issue = A.status(m);
-      return `<article id="m${i}" data-at="${esc(at)}" data-name="${esc(name)}" data-i="${i}" class="${m.mine ? 'mine' : ''}"><b dir="auto">${esc(name || 'Unknown sender')}</b><time dir="ltr">${esc(A.displayDate(at, layout) || '—')}</time>
+      return `<article id="m${i}" data-at="${esc(at)}" data-name="${esc(name)}" data-i="${i}" class="${m.mine ? 'mine' : ''}"><b dir="auto">${esc(name || 'Unknown sender')}</b><time dir="ltr">${esc(A.displayDate(at) || '—')}</time>
 <pre dir="auto">${esc(m.body)}</pre>${m.previous?.length ? '<details><summary>Previous text</summary>' + m.previous.map((p) => '<pre dir="auto">' + esc(p) + '</pre>').join('') + '</details>' : ''}
 ${(m.files || []).map(media).join('')}${issue && issue !== 'Web image' ? '<small class="issue">' + esc([m.kind, m.name, issue].filter(Boolean).join(' · ')) + '</small>' : ''}</article>`;
     });
@@ -101,20 +101,20 @@ ${(m.files || []).map(media).join('')}${issue && issue !== 'Web image' ? '<small
       '(' + browse.toString() + ')(null);',
     );
   }
-  function indexHTML(chats, layout) {
+  function indexHTML(chats) {
     const totals = A.aggregate(chats);
     const sorted = A.libraryRows(chats);
     const links = sorted
       .map(({ c, at, i }) => {
         const s = A.summary(c);
-        return `<a class="chat" data-at="${esc(at)}" data-name="${esc(c.name)}" data-i="${i}" href="${enc(c.dir)}/index.html"><time dir="ltr">${esc(A.displayDate(at, layout) || '—')}</time><b dir="auto">${esc(c.name)}</b><br><small>${c.group ? 'Group' : 'Chat'} · ${count(s.messages, 'message')} · ${count(s.files, 'file')}${s.warnings ? ' · ' + s.warnings + ' to check' : ''}</small></a>`;
+        return `<a class="chat" data-at="${esc(at)}" data-name="${esc(c.name)}" data-i="${i}" href="${enc(c.dir)}/index.html"><time dir="ltr">${esc(A.displayDate(at) || '—')}</time><b dir="auto">${esc(c.name)}</b><br><small>${c.group ? 'Group' : 'Chat'} · ${count(s.messages, 'message')} · ${count(s.files, 'file')}${s.warnings ? ' · ' + s.warnings + ' to check' : ''}</small></a>`;
       })
       .join('\n');
     const data = sorted.map(({ c, at }) => [
       c.name,
       enc(c.dir) + '/index.html',
       at,
-      c.messages.map((m) => [A.searchable({ ...m, at: A.displayDate(m.at, layout) }), A.dateKey(m.at)]),
+      c.messages.map((m) => [A.searchable({ ...m, at: A.displayDate(m.at) }), A.dateKey(m.at)]),
     ]);
     return shell(
       'Archive',

@@ -18,18 +18,18 @@ Use WhatsApp's **Export chat** option and include media if needed. Click **Impor
 
 1. Open [WhatsApp Web](https://web.whatsapp.com/) and select **Chats → All**. Clear search and keep the sidebar visible.
 2. Click **Back up all**. Chrome asks for site access when you first use web backup or chat selection. Web capture opens chats and may mark them read or send read receipts. Switching tabs pauses capture. Return to the original tab to continue. Keep the extension panel open.
-3. Use **Update backup** to start with unsaved chats and interrupted drafts, then look for new messages. **Stop** keeps completed chats. **Skip chat** applies to this run.
+3. Click **Update backup** to check unread chats first. It reads each selected chat from the newest messages back to a saved message. **Stop** ends scanning and keeps completed writes. **Skip chat** applies to this run.
 4. Review the run summary, gaps, attachments and oldest dates before clearing anything. A missing message or file on the web may still be available in a phone export.
 
-Under **Backup options**, choose chats to include or exclude. Exclusions keep old history. New names are included by default. Check selections after renames or reordering. Recognizable announcement groups are skipped by default. Use **Rescan older messages and files** for older edits, missing files or incomplete scans. Use **Attach file** to link a missing file manually.
+Under **Backup options**, choose chats to include or exclude. Exclusions keep old history. New names are included by default. Check selections after renames or reordering. Announcement groups are skipped by default. A group may open briefly if only its header identifies it. Exclude unmarked groups manually. Use **Rescan older messages and files** for older edits, missing files or incomplete scans. Use **Attach file** to link a missing file manually.
 
 ## Read, export or move
 
 - Open `index.html` in the archive to search offline. Each conversation has a transcript, `messages.json` and a `files/` directory when files are available. Copy the complete archive folder to migrate.
-- The panel and HTML sort newest first by message time. Use **Sort results** or the column headings in the wide reader. Unknown dates appear last. ISO dates use `YYYY-MM-DD`. Source date order controls parsing, separately from display.
+- The panel and HTML sort newest first by message time. Use **Sort results** or the column headings in the wide reader. Unknown dates appear last. ISO dates use `YYYY-MM-DD`. Use **WhatsApp date order** only for ambiguous source dates. To convert older HTML pages, use **Rebuild offline HTML**.
 - **Export CSV** saves messages or contacts to your browser's download location. Open a chat, choose a tab or search first to export a subset. CSV includes every matching row, including those beyond **Show more**.
 - CSV files use UTF-8 with a byte order mark, ISO timestamps and quoted cells. File paths are relative to the archive. Formula-like text, including leading plus signs, gets a protective apostrophe. Original text remains in JSON. Import phone columns as text in spreadsheets.
-- Contacts come from direct chat names and visible sender labels. A number appears only when the label is a number. Identical labels can refer to different people.
+- Contacts come from direct chats and sender labels. For direct chats without a saved number, backup opens **Contact info** to read the displayed number. Turn this off in **Backup options**. Use a rescan to refresh saved numbers. Hidden numbers stay blank. Choose **Contacts with phone numbers** to export only numbered entries.
 
 ## Limits and privacy
 

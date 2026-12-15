@@ -97,7 +97,7 @@
       this.options = {
         exclude: [],
         order: 'auto',
-        layout: 'ymd',
+        profilePhones: true,
         files: true,
         skipAnnouncements: true,
       };
@@ -121,7 +121,7 @@
       await store.load();
       return store;
     }
-    async load() {
+    async load(signal) {
       const chats = [];
       this.notes = [];
       this.incomplete.clear();
@@ -129,11 +129,13 @@
       if (prefs) {
         if (!Array.isArray(prefs.exclude)) throw Error('Invalid options.json');
         this.options = { ...this.options, ...prefs };
+        delete this.options.layout;
       }
       for (const kind of ['Chats', 'Groups']) {
         const folder = await sub(this.root, kind);
         if (!folder) continue;
         for await (const dir of folder.values()) {
+          signal?.throwIfAborted();
           if (dir.kind !== 'directory') continue;
           const data = await json(dir, 'messages.json');
           if (!data) {
@@ -153,12 +155,14 @@
           const files = await sub(dir, 'files');
           for (const m of c.messages)
             for (const f of m.files || []) {
+              signal?.throwIfAborted();
               if (!files || (await read(files, f.path))?.size !== f.size) f.missing = true;
               else delete f.missing;
             }
           chats.push(c);
         }
       }
+      signal?.throwIfAborted();
       this.chats = chats.sort((a, b) => b.updated.localeCompare(a.updated));
       this.last = await json(this.root, 'last-run.json');
     }
@@ -249,7 +253,7 @@
       await write(folder, 'messages.json', next);
       this.incomplete.delete(next.dir);
       this.chats = [next, ...this.chats.filter((t) => t.key !== next.key)];
-      await write(folder, 'index.html', A.chatHTML(next, this.options.layout));
+      await write(folder, 'index.html', A.chatHTML(next));
       return next;
     }
     async finish(report) {
@@ -273,16 +277,15 @@
         totals: A.aggregate(this.chats),
         chats: A.libraryRows(this.chats).map(({ c, at }) => ({ ...A.summary(c), lastActivity: at })),
       });
-      await write(this.root, 'index.html', A.indexHTML(this.chats, this.options.layout));
+      await write(this.root, 'index.html', A.indexHTML(this.chats));
     }
     async rebuild() {
-      for (const c of this.chats)
-        await write(await this.folder(c), 'index.html', A.chatHTML(c, this.options.layout));
+      for (const c of this.chats) await write(await this.folder(c), 'index.html', A.chatHTML(c));
       await this.finish();
     }
-    saveOptions(opts) {
+    async saveOptions(opts) {
+      await write(this.root, 'options.json', opts);
       this.options = opts;
-      return write(this.root, 'options.json', opts);
     }
   }
   Object.assign(A, { remember, Store });

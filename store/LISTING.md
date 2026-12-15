@@ -10,7 +10,7 @@ Save WhatsApp chats, group conversations and available attachments to a folder o
 
 Search offline by message, sender or filename. Open HTML transcripts in your browser. Export messages and contacts to UTF-8 CSV.
 
-Updates keep older messages. Copy the whole folder to move your archive.
+Updates keep older messages. Search contacts by name or number. Turn off Contact info lookup in Backup options. Copy the whole folder to move your archive.
 
 ChatBindery is free. It has no ads or tracking and sends no archive data to the developer. Messages, sender names, visible phone numbers, files and CSV exports are stored unencrypted.
 
@@ -30,7 +30,7 @@ Create and read a user-controlled, local archive of WhatsApp chats, with offline
 | --- | --- |
 | `sidePanel` | Keep progress, stop and skip controls beside the user’s active chat tab. Also provide local import, search and CSV export. |
 | `scripting` | Run the bundled reader in the authorized WhatsApp Web tab when the user chooses chats or starts a scan. |
-| `https://web.whatsapp.com/*` (optional) | Verify the active site and read visible chat names, messages and available file blobs from that site. Offline use and phone imports need no host access. |
+| `https://web.whatsapp.com/*` (optional) | Verify the active site and read visible chat names, contact numbers, messages and available file blobs from that site. Offline use and phone imports need no host access. |
 
 ## Remote code
 

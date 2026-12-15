@@ -15,7 +15,7 @@
 4. Enter the public privacy URL. Disclose handling of personally identifiable information, personal communications and website content, including local-only processing. Explain the active WhatsApp tab check, local names and contact labels, files, run status, folder handle and user-initiated CSV downloads. No browsing history is retained. No analytics, ad tracking, remote code, third-party data transfer or sales. Check the live dashboard definitions against the shipped build before certifying.
 5. Test the packaged version in Chrome with a private test folder. Check denied site access, a phone import, both CSV downloads, offline HTML, and an authorized web scan with repeat updates. Do not share customer data or credentials with reviewers. Use the dashboard's test-instructions field for any required access arrangements.
 6. Review the [WhatsApp terms](https://www.whatsapp.com/legal/terms-of-service) for your intended use and countries. No name guarantees permission for automated capture, immunity from restrictions or store approval. Do not advertise a complete backup or guaranteed account safety.
-7. Submit for review from the publisher account. Verify installation and the privacy link after approval. Keep the current package at 0.1 for this initial submission. Later store updates require a higher manifest version.
+7. Submit for review from the publisher account. Verify installation and the privacy link after approval. Use the tagged package. Each store update requires a higher manifest version.
 
 ## What goes where
 

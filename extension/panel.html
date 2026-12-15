@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ChatBindery — Offline Chat Backup</title>
+    <link rel="stylesheet" href="panel.css" />
+    <link rel="icon" href="icon32.png" />
+    <script defer src="format.js"></script>
+    <script defer src="model.js"></script>
+    <script defer src="library.js"></script>
+    <script defer src="html.js"></script>
+    <script defer src="store.js"></script>
+    <script defer src="backup.js"></script>
+    <script defer src="panel.js"></script>
+  </head>
+  <body>
+    <div class="wrap">
+      <header>
+        <img width="29" height="29" src="icon32.png" alt="" />
+        <h1>ChatBindery</h1>
+        <button
+          class="icon move"
+          id="import"
+          data-lock
+          title="Import chat export"
+          aria-label="Import chat export"
+          hidden
+        >
+          <svg viewBox="0 0 24 24"><path d="M4 15v5h16v-5M12 16V3m-5 5 5-5 5 5" /></svg>
+        </button>
+        <button id="export" class="export" data-lock hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 15v5h16v-5M12 3v12m-5-5 5 5 5-5" /></svg
+          >Export CSV
+        </button>
+        <button
+          class="icon"
+          id="expand"
+          title="Open archive in a tab"
+          aria-label="Open archive in a tab"
+        >
+          <svg viewBox="0 0 24 24"><path d="M13 4h7v7m0-7L10 14M9 5H4v15h15v-5" /></svg>
+        </button>
+      </header>
+      <section id="connect" hidden>
+        <h2>Local chat backup</h2>
+        <p id="intro">
+          Save chats, contact names and files to a folder you choose. Anyone with folder access can read
+          them.
+        </p>
+        <button id="choose" class="primary" data-lock>Choose folder</button>
+        <button id="other" class="link" data-lock hidden>Use another folder</button>
+        <small
+          >Use a private folder for each account.
+          <a href="privacy.html" target="_blank" rel="noopener">Privacy</a></small
+        >
+      </section>
+      <section id="ready" hidden>
+        <div class="location">
+          <svg viewBox="0 0 24 24"><path d="M3 19V5h7l2 3h9v11zM3 11h18" /></svg>
+          <span dir="auto" id="path"></span>
+          <button id="swap" data-lock class="link">Change</button>
+          <button id="refresh" class="icon" data-lock aria-label="Reload folder" title="Reload folder">
+            <svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6" /></svg>
+          </button>
+        </div>
+        <div id="actions">
+          <div class="bar">
+            <button id="backup" class="primary" data-lock>Back up all</button>
+            <button
+              id="options"
+              class="icon border"
+              aria-label="Backup options"
+              title="Backup options"
+              data-lock
+            >
+              <svg viewBox="0 0 24 24">
+                <path d="M3 7h4m4 0h10M3 17h10m4 0h4" />
+                <circle cx="9" cy="7" r="2.3" />
+                <circle cx="15" cy="17" r="2.3" />
+              </svg>
+            </button>
+          </div>
+          <p class="hint" id="warning">
+            Start on Chats → All. Switching tabs pauses backup. Opening chats can mark them read.
+            WhatsApp may restrict automated access.
+          </p>
+        </div>
+        <div id="progress" hidden>
+          <div class="bar">
+            <progress></progress>
+            <button class="link" id="skip" hidden>Skip chat</button>
+            <button class="link" id="stop" hidden>Stop</button>
+          </div>
+          <div id="step" role="status"></div>
+        </div>
+        <details id="report" hidden>
+          <summary id="last"></summary>
+          <div id="details"></div>
+        </details>
+      </section>
+      <p role="alert" id="alert" hidden></p>
+      <section id="library" hidden>
+        <div class="counts" id="counts"></div>
+        <label class="search"
+          ><svg viewBox="0 0 24 24">
+            <circle cx="10" cy="10" r="6.8" />
+            <path d="m15 15 6 6" /></svg
+          ><input
+            dir="auto"
+            id="query"
+            type="search"
+            placeholder="Search chats, messages and files"
+            aria-label="Search archive"
+        /></label>
+        <nav id="tabs" aria-label="Archive">
+          <button data-tab="all">Chats</button><button data-tab="group">Groups</button>
+          <button data-tab="contacts">Contacts</button><button data-tab="files">Files</button>
+          <button data-tab="issues">Gaps</button>
+        </nav>
+        <div class="toolbar">
+          <span id="matches" role="status"></span>
+          <select id="sort" aria-label="Sort results">
+            <option value="new">Newest first</option>
+            <option value="old">Oldest first</option>
+            <option value="az">Name A–Z</option>
+            <option value="za">Name Z–A</option>
+            <option value="most">Most messages</option>
+            <option value="least">Fewest messages</option>
+          </select>
+        </div>
+        <div id="trail"></div>
+        <div id="columns"></div>
+        <div id="results"></div>
+        <button class="link" id="next" hidden>Show more</button>
+      </section>
+      <input type="file" multiple id="pick" hidden />
+      <dialog id="dialog">
+        <div class="bar">
+          <h2 id="heading"></h2>
+          <button class="icon move" aria-label="Close" id="close">
+            <svg viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5" /></svg>
+          </button>
+        </div>
+        <div id="form"></div>
+        <p id="problem" role="alert" hidden></p>
+      </dialog>
+    </div>
+  </body>
+</html>

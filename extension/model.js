@@ -1,0 +1,229 @@
+(() => {
+  'use strict';
+  const A = Archive;
+  const unique = (items) => [...new Set(items)];
+  function component(value, max = 68) {
+    const s =
+      Array.from(
+        A.safeName(value)
+          .normalize('NFC')
+          .replace(/[\p{Cf}\p{Cc}\p{Cs}\p{Co}\p{Zl}\p{Zp}\uFDD0-\uFDEF\uFFFE\uFFFF]/gu, ' ')
+          .replace(/\s+/g, ' ')
+          .trim(),
+      )
+        .slice(0, max)
+        .join('')
+        .replace(/[. ]+$/g, '') || 'File';
+    return /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(s) ? '_' + s : s;
+  }
+  const safePart = (s) =>
+    typeof s === 'string' && !!s && !/[/\\:\0]/.test(s) && !['.', '..'].includes(s);
+  const dateKey = (d) =>
+    [
+      d.getFullYear(),
+      String(d.getMonth() + 1).padStart(2, '0'),
+      String(d.getDate()).padStart(2, '0'),
+    ].join('-');
+  function relative(label) {
+    const day = new Date();
+    const key = label.toLowerCase();
+    if (/^(yesterday|دیروز|أمس)$/.test(key)) day.setDate(day.getDate() - 1);
+    else if (!/^(today|امروز|اليوم)$/.test(key)) {
+      const n = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'].indexOf(
+        key,
+      );
+      if (n === -1) return label;
+      day.setDate(day.getDate() - ((day.getDay() - n + 7) % 7 || 7));
+    }
+    return dateKey(day);
+  }
+  function normalize(rows, order) {
+    const raw = rows.map(
+      (m) =>
+        A.splitHeader(m.stamp || '') ||
+        (m.day && m.time && A.splitHeader('[' + m.time + ', ' + relative(m.day) + '] ')),
+    );
+    let chosen = order;
+    if (!chosen || chosen === 'auto') {
+      try {
+        const detected = A.dateOrder(raw.filter(Boolean));
+        chosen = detected.ambiguous ? 'mdy' : detected.order;
+      } catch {
+        chosen = 'mdy';
+      }
+    }
+    return rows.map((m, i) => {
+      let at = '';
+      if (raw[i]) {
+        try {
+          at = A.timestamp(raw[i], chosen);
+        } catch {
+          try {
+            at = A.timestamp(raw[i], chosen === 'mdy' ? 'dmy' : 'mdy');
+          } catch {}
+        }
+      }
+      const { available, group, preview, ...row } = m;
+      return { ...row, at: at || [m.day, m.time].filter(Boolean).join(' ') };
+    });
+  }
+  function upgrade(before, m) {
+    const keepBody =
+      before.body &&
+      (!m.body ||
+        (m.cut && !before.cut) ||
+        /^(this message was deleted|you deleted this message|waiting for this message)/i.test(m.body));
+    const out = {
+      ...before,
+      ...m,
+      body: keepBody ? before.body : m.body,
+      at: m.at || before.at,
+      sender: m.sender || before.sender,
+    };
+    if (keepBody) out.cut = before.cut;
+    if (before.body && out.body && before.body !== out.body)
+      out.previous = unique([...(before.previous || []), before.body]);
+    if (before.files?.length || m.files?.length) {
+      const files = new Map([...(before.files || []), ...(m.files || [])].map((f) => [f.path, f]));
+      out.files = [...files.values()];
+    }
+    if (out.files?.length || out.body || out.kind) out.unknown = false;
+    return out;
+  }
+  // DOM order works even when timestamps are absent or several messages share one minute.
+  function merge(old, incoming) {
+    const original = new Map(old.map((m) => [m.id, m])),
+      before = new Map(),
+      seen = new Set();
+    let pending = [];
+    for (const m of incoming) {
+      if (seen.has(m.id)) continue;
+      seen.add(m.id);
+      if (!original.has(m.id)) pending.push(m);
+      else {
+        if (pending.length) before.set(m.id, pending);
+        pending = [];
+        original.set(m.id, upgrade(original.get(m.id), m));
+      }
+    }
+    return (
+      before.size
+        ? old.flatMap((m) => (before.get(m.id) || []).concat(original.get(m.id)))
+        : [...original.values()]
+    ).concat(pending);
+  }
+  function newChat(name, group = false, source = 'web') {
+    const key = crypto.randomUUID();
+    const dir = (group ? 'Groups/' : 'Chats/') + component(name, 53) + ' - ' + key.slice(0, 10);
+    return {
+      format: 'dayfile.chat.3',
+      key,
+      name,
+      dir,
+      group,
+      source,
+      messages: [],
+      updated: '',
+      coverage: '',
+      lastWeb: '',
+    };
+  }
+  function validate(c, dir) {
+    const validFile = (f) =>
+      f &&
+      safePart(f.path) &&
+      typeof f.name === 'string' &&
+      Number.isSafeInteger(f.size) &&
+      f.size >= 0;
+    if (
+      c?.format !== 'dayfile.chat.3' ||
+      c.dir !== dir ||
+      !/^(Chats|Groups)\/[^/]+$/.test(dir) ||
+      !safePart(dir.split('/')[1]) ||
+      typeof c.name !== 'string' ||
+      !/^[a-f0-9-]{36}$/.test(c.key) ||
+      !Array.isArray(c.messages) ||
+      c.messages.some(
+        (m) =>
+          !m?.id ||
+          typeof m.id !== 'string' ||
+          typeof m.body !== 'string' ||
+          (m.files && (!Array.isArray(m.files) || !m.files.every(validFile))),
+      ) ||
+      new Set(c.messages.map((m) => m.id)).size !== c.messages.length
+    )
+      throw Error('Cannot read ' + dir + '/messages.json. Check the file before updating.');
+    return c;
+  }
+  function status(m) {
+    if (m.files?.some((f) => f.missing)) return 'File missing';
+    if (m.unknown && !m.kind && !m.body && !m.files?.length) return 'Unsupported message';
+    if (m.cut) return 'Shortened text';
+    if (m.kind && !m.files?.length)
+      return m.kind === 'view once' ? 'View once · skipped' : 'File unavailable';
+    if (m.files?.length && m.files.every((f) => f.preview)) return 'Web image';
+    return '';
+  }
+  const searchable = (m) =>
+    [
+      m.sender,
+      m.at,
+      m.body,
+      m.kind,
+      m.name,
+      ...(m.previous || []),
+      ...(m.files || []).map((f) => f.name),
+    ]
+      .filter(Boolean)
+      .join(' ');
+  function summary(c) {
+    const files = c.messages.flatMap((m) => m.files || []);
+    const available = new Map(files.filter((f) => !f.missing).map((f) => [f.path, f]));
+    const warnings = c.messages.filter((m) => status(m) && status(m) !== 'Web image').length;
+    return {
+      key: c.key,
+      name: c.name,
+      group: c.group,
+      dir: c.dir,
+      updated: c.updated,
+      coverage: c.coverage,
+      messages: c.messages.length,
+      files: available.size,
+      bytes: [...available.values()].reduce((a, f) => a + f.size, 0),
+      warnings,
+      webImages: files.filter((f) => f.preview && !f.missing).length,
+    };
+  }
+  const aggregate = (chats) =>
+    chats.map(summary).reduce(
+      (a, s) => {
+        for (const k of ['messages', 'files', 'bytes', 'warnings', 'webImages']) a[k] += s[k];
+        if (s.group) a.groups++;
+        a.chats++;
+        return a;
+      },
+      { chats: 0, groups: 0, messages: 0, files: 0, bytes: 0, warnings: 0, webImages: 0 },
+    );
+  function findChat(chats, t, head) {
+    const ids = new Set(head.map((m) => m.id));
+    const web = chats.filter((c) => c.source === 'web');
+    const named = web.filter((c) => c.name === t.name);
+    const matches = named.filter((c) => c.messages.some((m) => ids.has(m.id)));
+    if (matches.length === 1) return matches[0];
+    if (t.duplicate || named.length > 1) return null;
+    return named[0] || null;
+  }
+  Object.assign(A, {
+    component,
+    safePart,
+    normalize,
+    merge,
+    newChat,
+    validate,
+    status,
+    summary,
+    aggregate,
+    searchable,
+    findChat,
+  });
+})();

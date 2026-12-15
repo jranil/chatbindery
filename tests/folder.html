@@ -1,0 +1,81 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>ChatBindery · Synthetic browser test</title>
+<style>
+  body {
+    display: flex;
+    background: #edf0f5;
+    margin: 0;
+    font: 15px system-ui;
+    gap: 18px;
+  }
+  section {
+    padding: 22px;
+    flex: 1;
+  }
+  iframe {
+    border: none;
+    width: 398px;
+    height: 100vh;
+    background: white;
+  }
+  #pane-side {
+    overflow: auto;
+    height: 146px;
+    background: white;
+    position: relative;
+    width: 260px;
+  }
+  [role='row'] {
+    height: 72px;
+    cursor: pointer;
+    border-top: 1px solid #ddd;
+  }
+  [aria-selected='true'] {
+    background: #dee4fa;
+  }
+  #main {
+    margin-top: 17px;
+    background: white;
+    padding: 15px;
+  }
+  [data-testid='conversation-panel-messages'] {
+    overflow: auto;
+    height: 246px;
+  }
+  [data-id] {
+    height: 106px;
+    margin: 2px;
+    padding: 8px;
+    background: #f5f8fc;
+  }
+  [data-testid='msg-container'] {
+    width: 85%;
+  }
+  [data-testid='msg-meta'] {
+    font-size: 11px;
+  }
+  button {
+    padding: 9px;
+    margin-bottom: 10px;
+  }
+  output {
+    display: block;
+    white-space: pre-line;
+  }
+</style>
+<section>
+  <h2>WhatsApp layout test</h2>
+  <button id="change">Append and clear one old message</button>
+  <button id="check">Check folder</button><button id="html">Open offline search</button>
+  <button id="shift">Move chat at next selection</button>
+  <button id="switch">Hide WhatsApp</button>
+  <output id="out"></output>
+  <div id="side">
+    <button id="archived" aria-label="Archived">Archived</button>
+    <div id="pane-side"></div>
+  </div>
+  <div id="main"></div>
+</section>
+<iframe src="/extension/panel.html" title="ChatBindery"></iframe>
+<script src="folder.js"></script>

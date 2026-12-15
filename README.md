@@ -13,11 +13,11 @@ Save available attachments alongside each conversation. Search the archive offli
 1. Unzip `ChatBindery.zip` into a folder you plan to keep.
 2. In Chrome 116 or later, open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and select the folder containing `manifest.json`. If you cloned this repository, select [extension/](extension/).
-4. Open ChatBindery and choose a private backup folder. To continue an older backup, select your existing **Dayfile Archive**.
+4. Open ChatBindery and choose a private backup folder. For updates, replace the unpacked extension files, click **Reload** in Chrome and use the same backup folder. Existing **Dayfile Archive** folders still work.
 
 ## Back up your chats
 
-**From WhatsApp Web** — Open **Chats → All**, then click **Back up all** in the side panel. To pick conversations first, use **Backup options → Choose chats**. Click **Update backup** on later runs. Earlier messages stay in the archive even if you clear them in WhatsApp.
+**From WhatsApp Web** — Open **Chats → All**, then click **Back up all** in the side panel. To pick conversations first, use **Backup options → Choose chats**. On later runs, **Update backup** checks unread chats first and reads back to saved messages. **Stop** keeps completed chats. Use **Rescan older messages and files** to retry gaps. Earlier messages stay in the archive even if you clear them in WhatsApp.
 
 **From your phone** — Use **Export chat** in WhatsApp. In ChatBindery, click **Import chat export** and select the ZIP. This works without granting access to WhatsApp Web.
 
@@ -25,7 +25,7 @@ Save available attachments alongside each conversation. Search the archive offli
 
 Open `ChatBindery Archive/index.html` to search offline without the extension. Each conversation has an HTML transcript, JSON data and any available files. Copy the whole folder to move it.
 
-The latest messages appear first. Sort by date or name, or filter the list before choosing **Export CSV**. Dates use `YYYY-MM-DD`. The contacts file includes sender names and phone numbers visible in the archive. It does not read your phone’s address book.
+The latest messages appear first. Sort by date or name, or filter the list before choosing **Export CSV**. Dates use `YYYY-MM-DD`. Search contacts by name or number. **Export CSV → Contacts with phone numbers** saves only numbered entries. Backup can read visible numbers from a direct chat’s **Contact info**. You can turn this off under **Backup options**.
 
 ## Before you clear WhatsApp
 
@@ -56,8 +56,8 @@ Keep real exports, screenshots, archive data and test profiles outside Git. The 
 Run `npm run dev` and open [the recovery fixture](http://127.0.0.1:41790/tests/folder.html?recovery) on a fresh test origin. It uses a local browser test folder, synthetic chat markup and a simulated Chrome permission and scripting bridge.
 
 1. Choose the folder and start backup. Hide the test chat for over 15 seconds during a read. Show it again and check the folder. Expect seven saved chats, one skipped announcement, 32 messages and two files.
-2. Use **Export CSV**. The fixture inspects the download in memory. Expect 32 message rows and seven contact rows, each with a UTF-8 signature.
-3. Click **Append and clear one old message**, then update. Expect 33 messages. Search offline for both “New update” and “Original sample”.
+2. Use **Export CSV**. The fixture inspects the download in memory. Expect 32 message rows and seven contact rows, each with a UTF-8 signature. Filtering to contacts with numbers gives six rows.
+3. Click **Append and clear one old message**, then update. Expect 33 messages. Update again and confirm zero new messages. Search offline for both “New update” and “Original sample”.
 4. Confirm sorting, old archive migration, site permission denial and a small authorized live capture before public distribution.
 
 </details>

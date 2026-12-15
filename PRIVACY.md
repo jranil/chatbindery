@@ -1,10 +1,10 @@
 # ChatBindery privacy policy
 
-Effective 2026-12-15 · ChatBindery is an independent, free extension for local chat backups.
+Effective 2026-12-16 · ChatBindery is an independent, free extension for local chat backups.
 
 ## What the extension reads
 
-When you choose chats or start a web backup, the extension requests access to web.whatsapp.com. It reads the active tab’s address to check the site and reads the displayed chat list. A backup opens conversations and reads accessible message text, edits, dates, chat and group names, sender labels, visible phone numbers, message identifiers, file details and available attachments. Opening chats can send read receipts through WhatsApp.
+When you choose chats or start a web backup, the extension requests access to web.whatsapp.com. It reads the active tab’s address to check the site and reads the displayed chat list. A backup opens conversations and reads accessible message text, edits, dates, chat and group names, sender labels, visible phone numbers, message identifiers, file details and available attachments. By default, backup opens Contact info for direct chats with no saved number. It stores the number if displayed. You can disable this in Backup options. Opening chats can send read receipts through WhatsApp.
 
 You can also import chat exports and files you select without giving site access. ChatBindery does not read passwords, cookies, sign-in codes or your phone’s address book.
 

@@ -26,16 +26,20 @@ chrome.runtime = {
 };
 parent.chrome ||= {};
 parent.chrome.runtime = {
+  onMessage: chrome.runtime.onMessage,
   sendMessage: async (message) => {
     for (const listener of listeners) listener(message, { tab: { id: 1 } });
   },
 };
-chrome.tabs = { query: async () => [{ id: 1, url: 'https://web.whatsapp.com/' }] };
+chrome.tabs = {
+  sendMessage: async (id, msg) => parent.chrome.runtime.sendMessage(msg),
+  query: async () => [{ id: 1, url: 'https://web.whatsapp.com/' }],
+};
 chrome.scripting = {
   executeScript: async ({ files, args }) => {
     if (files) {
       await parent.resetReader();
-      return [{}];
+      return [{ result: parent.DayfileReader.session }];
     }
     try {
       return [{ result: { value: await parent.DayfileReader(...args) } }];

@@ -41,7 +41,7 @@ test('global sorting uses message time, not save time, with unknown dates last',
   assert.equal(first.i, 1);
   assert.equal(chats[1].messages[0].id, 'a');
   assert.equal(A.displayDate(first.at), '2026-12-15 16:01');
-  assert.equal(A.displayDate(first.at, 'ydm'), '2026-15-12 16:01');
+  assert.equal(A.displayDate(first.at, 'ydm'), '2026-12-15 16:01');
   assert.equal(A.displayDate('Sunday'), '');
 });
 test('same-minute attachments and gaps retain index references when sorted', () => {
@@ -80,7 +80,7 @@ test('UTF-8 CSV has a BOM, quotes, line breaks, paths and safe spreadsheet cells
   assert.ok(csv.endsWith('\r\n'));
   assert.ok(csv.indexOf('2026-12-15') < csv.indexOf('2026-04-17'));
 });
-test('contacts export excludes self and group titles, only labels that are numbers populate Phone', async () => {
+test('contacts export excludes self and group titles, numeric labels populate Phone', async () => {
   const chats = sample();
   chats[0].messages.push({ id: 'e', sender: '+۹۸۱۲۳۴۵۶۷۸', body: 'سلام', at: '2026-12-15T17:00' });
   chats[0].messages.push({ id: 'f', sender: 'You', mine: true, body: 'hello', at: '2026-12-15T17:01' });
@@ -104,7 +104,7 @@ test('HTML orders transcripts and conversations newest first, preserving source 
   assert.ok(transcript.indexOf('id="m1"') < transcript.indexOf('id="m0"'));
   assert.match(index, /Newest first/);
   assert.match(transcript, /2026-12-15 16:01/);
-  assert.match(A.chatHTML(chats[1], 'ydm'), /2026-15-12 16:01/);
+  assert.doesNotMatch(A.chatHTML(chats[1], 'ydm'), /2026-15-12/);
   assert.match(transcript, /Oldest first/);
 });
 test('export only messages matching the current search, even when a title matches', () => {
@@ -131,4 +131,19 @@ test('CSV export covers all matches beyond the first panel page', async () => {
   const csv = await A.csvFile(rows, 'messages').text();
   assert.equal(csv.split('\r\n').length - 2, 145);
   assert.ok(csv.indexOf('Archive row 144') < csv.indexOf('Archive row 0'));
+});
+
+test('contacts with the same display name retain separate numbers and can be searched in Persian', async () => {
+  const [, a] = sample();
+  a.phone = '+1 (202) 555-0100';
+  const b = { ...a, key: 'other', phone: '+1 202 555 0101' };
+  const chats = [a, b];
+  const rows = A.libraryRows(chats, { tab: 'contacts', query: '۲۰۲ ۵۵۵' });
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((p) => p.phone).sort(), ['+12025550100', '+12025550101']);
+  const filtered = A.libraryRows(chats, { tab: 'contacts', query: '555-0101' });
+  assert.equal(filtered.length, 1);
+  assert.match(await A.csvFile(filtered, 'contacts').text(), /Maya".*'\+12025550101/);
+  assert.equal(A.phoneNumber('tel:5550012345'), '');
+  assert.equal(A.phoneNumber('Call +1 202 555 0100'), '');
 });

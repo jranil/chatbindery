@@ -54,6 +54,7 @@ function directory(name = 'sandbox') {
 const msg = (id, body = 'Body ' + id) => ({
   id,
   body,
+  unknown: false,
   sender: 'S',
   stamp: '[16:00, 11/27/2026] S: ',
   mine: false,
@@ -194,7 +195,7 @@ test('repair an earlier blank record once and never regress populated messages t
 test('Chrome 116+ side panel, WhatsApp-only permission and local scripts', () => {
   const base = path.join(__dirname, '../extension');
   const manifest = require('../extension/manifest.json');
-  assert.equal(manifest.version, '0.1');
+  assert.equal(manifest.version, '0.1.1');
   assert.equal(manifest.host_permissions, undefined);
   assert.deepEqual(manifest.optional_host_permissions, ['https://web.whatsapp.com/*']);
   assert.deepEqual(manifest.permissions, ['sidePanel', 'scripting']);
@@ -637,4 +638,307 @@ test('reuse original folder, handle and preferences when the parent is selected'
   assert.deepEqual(second.options.exclude, ['one']);
   assert.equal(parent.map.has('ChatBindery Archive'), false);
   assert.equal((await setup()).root.name, 'ChatBindery Archive');
+});
+
+test('update reaches a saved ID across new pages even after the last message was deleted', async () => {
+  const s = await setup();
+  await collect(s, [[msg('a'), msg('b'), msg('c')]]);
+  const { key, dir } = s.chats[0];
+  // Simulate a 0.1 archive with only lastWeb and a message deleted on the phone.
+  delete s.chats[0].recentWeb;
+  const log = [];
+  const result = await collect(
+    s,
+    [
+      [msg('e'), msg('f')],
+      [msg('b'), msg('d'), msg('e')],
+      [msg('a'), msg('b')],
+    ],
+    log,
+  );
+  assert.equal(result.added, 3);
+  assert.equal(log.filter((op) => op === 'page').length, 2);
+  await s.load();
+  const [c] = s.chats;
+  assert.equal(c.dir, dir);
+  assert.equal(c.key, key);
+  assert.deepEqual(
+    c.messages.map((m) => m.id),
+    ['a', 'b', 'c', 'd', 'e', 'f'],
+  );
+  assert.equal(c.lastWeb, 'f');
+  assert.equal((await collect(s, [[msg('e'), msg('f')]])).added, 0);
+});
+test('older gaps stay visible without forcing a rescan on every update', async () => {
+  const s = await setup();
+  await collect(s, [[msg('d')], [msg('a')]]);
+  const log = [];
+  const r = await collect(
+    s,
+    [
+      [msg('d'), msg('e')],
+      [msg('c'), msg('d')],
+    ],
+    log,
+  );
+  assert.equal(r.added, 1);
+  assert.equal(log.filter((op) => op === 'page').length, 1);
+  assert.equal(r.results[0].partial, true);
+  const fixed = await collect(
+    s,
+    [
+      [msg('d'), msg('e')],
+      [msg('a'), msg('b'), msg('c'), msg('d')],
+    ],
+    [],
+    true,
+  );
+  assert.deepEqual(fixed.errors, []);
+  assert.equal(fixed.added, 2);
+  assert.equal(s.chats[0].renderedRows, true);
+});
+test('Stop interrupts an unresponsive visible reader including cleanup, preserving completed chats', async () => {
+  for (const blocked of ['list', 'open', 'page', 'chunk', 'profile']) {
+    const s = await setup(),
+      calls = [];
+    const job = new A.Backup(
+      s,
+      async (op, item) => {
+        calls.push(op);
+        if (op === blocked || ['stop', 'end'].includes(op)) {
+          if (op === blocked) queueMicrotask(() => job.stop());
+          return new Promise(() => {});
+        }
+        if (op === 'list') return { items: [{ name: 'A' }, { name: 'B' }], count: 2, archived: true };
+        if (op === 'open') return {};
+        if (op === 'page')
+          return { data: [{ ...msg('a'), available: blocked === 'chunk', kind: 'file' }], atEnd: true };
+      },
+      () => {},
+    );
+    const r = await job.run();
+    assert.equal(r.stopped, true);
+    assert.equal(r.saved, 0);
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(calls.slice(calls.indexOf(blocked) + 1), ['stop', 'end']);
+    assert.equal(s.last.stopped, true);
+  }
+});
+test('Stop during a commit finishes that chat, then opens no further chats', async () => {
+  const s = await setup(),
+    save = s.commit.bind(s);
+  const { job, calls } = runList(s, [{ name: 'A' }, { name: 'B' }]);
+  s.commit = async (c) => {
+    job.stop();
+    return save(c);
+  };
+  const r = await job.run();
+  assert.deepEqual(calls, ['A']);
+  await s.load();
+  assert.equal(r.stopped, true);
+  assert.equal(r.saved, 1);
+  assert.equal(s.chats.length, 1);
+});
+test('new activity is checked first and announcement and file switches work both ways', async () => {
+  const s = await setup();
+  await collect(s, [[msg('a')]]);
+  const items = [
+    { name: 'News', announcement: true, group: true },
+    { name: 'B' },
+    { name: 'A', unread: true },
+  ];
+  for (const skip of [true, false]) {
+    await s.saveOptions({ ...s.options, skipAnnouncements: skip, files: !skip });
+    await s.load();
+    const opened = [];
+    let chunks = 0;
+    const r = await new A.Backup(
+      s,
+      async (op, arg) => {
+        if (op === 'list') return { items, count: 3 };
+        if (op === 'open') {
+          opened.push(arg.name);
+          assert.equal(arg.skipAnnouncements, skip);
+          return { group: arg.group };
+        }
+        if (op === 'page')
+          return { data: [{ ...msg(opened.at(-1)), kind: 'document', available: true }], atEnd: true };
+        if (op === 'chunk') {
+          chunks++;
+          return { encoded: btoa('x'), size: 1, mime: 'text/plain' };
+        }
+      },
+      () => {},
+    ).run();
+    assert.deepEqual(r.errors, []);
+    assert.equal(opened[0], 'A');
+    assert.equal(opened.includes('News'), !skip);
+    assert.equal(chunks, skip ? 0 : 3);
+  }
+});
+test('direct contact profile numbers persist in JSON, are optional and never come from groups', async () => {
+  const s = await setup();
+  const reads = [];
+  let name;
+  const run = () =>
+    new A.Backup(
+      s,
+      async (op, data) => {
+        if (op === 'list') return { items: [{ name: 'Ali' }, { name: 'Club', group: true }], count: 2 };
+        if (op === 'open') {
+          name = data.name;
+          return { group: data.group };
+        }
+        if (op === 'page') return { data: [{ ...msg(name), sender: 'Ali' }], atEnd: true };
+        if (op === 'profile') {
+          reads.push(name);
+          return '+۱ ۲۰۲ ۵۵۵ ۰۱۰۰';
+        }
+      },
+      () => {},
+    ).run();
+  s.options.profilePhones = false;
+  await run();
+  assert.deepEqual(reads, []);
+  s.options.profilePhones = true;
+  await run();
+  await s.load();
+  await run();
+  assert.deepEqual(reads, ['Ali']);
+  const [person] = JSON.parse(await read(s.root, 'contacts.json'));
+  assert.equal(person.name, 'Ali');
+  assert.equal(person.phone, '+12025550100');
+  assert.equal(person.conversations.length, 2);
+  assert.equal(s.chats.find((c) => c.group).phone, undefined);
+});
+
+test('a moved chat is found again by name without retrying a duplicate or an announcement', async () => {
+  for (const change of [{}, { duplicate: true }, { announcement: true }]) {
+    const s = await setup(),
+      attempts = [];
+    let lists = 0;
+    const job = new A.Backup(
+      s,
+      async (op, arg) => {
+        if (op === 'list')
+          return {
+            items: [{ area: 'all', name: 'A', index: lists++, ...(lists > 1 ? change : {}) }],
+            count: 1,
+          };
+        if (op === 'open') {
+          attempts.push(arg.index);
+          if (!arg.index) throw Error('Chat moved or disappeared.');
+          return { group: false };
+        }
+        if (op === 'page') return { data: [msg('1')], atEnd: true };
+      },
+      () => {},
+    );
+    const r = await job.run();
+    assert.equal(r.listed, 1);
+    assert.equal(r.failed, change.duplicate ? 1 : 0);
+    assert.equal(r.announcements.length, change.announcement ? 1 : 0);
+    assert.deepEqual(attempts, change.duplicate || change.announcement ? [0] : [0, 1]);
+  }
+});
+test('repeat updates leave unchanged transcripts alone but save edits and new IDs', async () => {
+  const s = await setup();
+  await collect(s, [[msg('a'), msg('b')]]);
+  const save = s.commit.bind(s);
+  let writes = 0;
+  s.commit = (c) => {
+    writes++;
+    return save(c);
+  };
+  await collect(s, [[msg('a'), msg('b')]]);
+  assert.equal(writes, 0);
+  await collect(s, [[msg('b', 'Edited')]]);
+  assert.equal(writes, 1);
+  await collect(s, [[msg('b', 'Edited'), msg('d')]]);
+  assert.equal(writes, 2);
+  assert.equal(s.chats[0].messages.at(-1).id, 'd');
+});
+test('a failed Contact info lookup cannot discard the completed chat', async () => {
+  const s = await setup(),
+    base = callFor([[msg('a')]]);
+  const r = await new A.Backup(
+    s,
+    async (op, data) => {
+      if (op === 'profile') throw Error('No field');
+      return base(op, data);
+    },
+    () => {},
+  ).run();
+  assert.equal(r.saved, 1);
+  assert.equal(s.chats[0].phone, undefined);
+  assert.match(r.errors[0], /Contact info/);
+});
+test('late cleanup from a stopped reader cannot cancel a replacement session', async () => {
+  const document = new EventTarget();
+  document.hidden = true;
+  const context = { document, crypto, chrome: { runtime: { sendMessage: async () => {} } } };
+  const script = fs.readFileSync(path.join(__dirname, '../extension/reader.js'), 'utf8');
+  const a = vm.runInNewContext(script, context);
+  const b = vm.runInNewContext(script, context);
+  const run = context.DayfileReader;
+  const listing = run('list', 'all', b);
+  await assert.rejects(run('end', null, a), /session changed/);
+  await run('stop', null, b);
+  await assert.rejects(listing, /Stopped/);
+});
+test('announcement recognition covers localized names, avatar icons, header subtitles and preview text', () => {
+  const code = fs.readFileSync(path.join(__dirname, '../extension/reader.js'), 'utf8');
+  const detect = vm.runInNewContext(
+    code.replace('  return session;\n})();', '  return isAnnouncement;\n})();'),
+    { document: new EventTarget() },
+  );
+  const container = (node, localName = 'div') => ({ localName, querySelectorAll: () => [node] });
+  assert.equal(detect(container({ dataset: { icon: 'ic-megaphone-filled' } }), 'Company'), true);
+  assert.equal(
+    detect(container({ dataset: { testid: 'community-announcement-group' } }), 'Company'),
+    true,
+  );
+  assert.equal(detect(container({ getAttribute: () => 'Announcements · Studio' }), 'Studio'), true);
+  assert.equal(
+    detect(container({ textContent: 'Announcements', matches: () => true }, 'header'), 'Team'),
+    true,
+  );
+  assert.equal(
+    detect(container({ getAttribute: () => 'Announcements', closest: () => true }), 'Team'),
+    false,
+  );
+  assert.equal(detect(null, 'اطلاعیه‌ها | تیم'), true);
+  assert.equal(detect(null, 'Company announcements discussion'), false);
+});
+
+test('the Chrome bridge uses the active reader session when injection returns no value', async (t) => {
+  const session = crypto.randomUUID();
+  const calls = [];
+  t.after(() => {
+    delete globalThis.chrome;
+    delete globalThis.DayfileReader;
+  });
+  globalThis.DayfileReader = { session };
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [{ id: 3, url: 'https://web.whatsapp.com/' }],
+      sendMessage: async (id, msg) => calls.push([id, msg.session, msg.type]),
+    },
+    scripting: {
+      executeScript: async ({ files, func, args }) => {
+        if (files) return [{}];
+        if (!args) return [{ result: func() }];
+        calls.push(args);
+        return [{ result: { value: 42 } }];
+      },
+    },
+  };
+  const call = await A.connectTab();
+  assert.equal(await call('page', false), 42);
+  await call('stop');
+  assert.deepEqual(calls, [
+    ['page', false, session],
+    [3, session, 'dayfile-stop'],
+    ['stop', null, session],
+  ]);
 });

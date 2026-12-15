@@ -36,6 +36,7 @@ function list() {
       const row = document.createElement('div');
       row.setAttribute('role', 'row');
       row.dataset.testid = 'list-item-' + i;
+      if (n === 6) row.dataset.id = 'sidebar-not-a-message';
       row.style = 'position:absolute;width:100%;top:' + i * 74 + 'px';
       row.innerHTML =
         '<div data-chatlist-index="' +
@@ -48,7 +49,10 @@ function list() {
         names[n] +
         '</span></div>' +
         (n === 1 ? '<div data-testid="cell-frame-secondary"><span>: </span>group</div>' : '') +
-        (n === 6 ? '<svg><title>ic-megaphone-filled</title></svg>' : '') +
+        (n === 6 ? '<div title="Community announcements · Studio"></div>' : '') +
+        (n === 2
+          ? '<div data-testid="cell-frame-secondary"><span title="Announcements">Announcements</span></div>'
+          : '') +
         '</div>';
       row.onmousedown = () => {
         if (n === 6) openedAnnouncement = true;
@@ -78,7 +82,16 @@ function show(n) {
   ];
   if (n === 0 && rev) {
     entries.shift();
-    entries.push([5, 'New update']);
+    // The last saved message is present before WhatsApp paints the new one.
+    const late = document.createElement('div');
+    late.dataset.id = 'ABC05';
+    late.dataset.testid = 'conv-msg-05';
+    late.innerHTML =
+      '<div data-testid="msg-container"><div data-pre-plain-text="[12:05, 11/27/2026] Ada: "><span data-testid="selectable-text">New update</span></div></div>';
+    setTimeout(() => {
+      if (active === 0 && !$('[data-id=ABC05]'))
+        $('[data-testid=conversation-panel-messages]').append(late);
+    }, 1000);
   }
   if (n === 1)
     entries.push(
@@ -120,6 +133,18 @@ function show(n) {
       )
       .join('') +
     '</div>';
+  $('#main header span').onclick = () => {
+    const drawer = document.createElement('aside');
+    drawer.dataset.testid = 'drawer-right';
+    drawer.innerHTML =
+      '<header>Contact info</header><button aria-label="Close">×</button>' +
+      '<div data-testid="about"><span dir="ltr">+1 202 555 0199</span></div>' +
+      '<span data-testid="contact-info-phone" dir="ltr">+۱ ۲۰۲ ۵۵۵ ۰۱۰' +
+      n +
+      '</span>';
+    drawer.querySelector('button').onclick = () => drawer.remove();
+    document.body.append(drawer);
+  };
   if (recovery)
     $('[data-testid=conversation-panel-messages]').insertAdjacentHTML(
       'afterbegin',
@@ -162,7 +187,9 @@ $('#check').onclick = async () => {
     const json = async (path) => JSON.parse(await (await get(dir, path)).text());
     const meta = await json('index.json'),
       run = await json('last-run.json');
-    const logs = [JSON.stringify(meta.totals), ...run.errors];
+    const contacts = await json('contacts.json');
+    const ada = contacts.find((p) => p.name === 'Ada');
+    const logs = [JSON.stringify(meta.totals), 'Ada · ' + ada?.phone, ...run.errors];
     let files = 0;
     for (const chat of meta.chats) {
       const c = await json(chat.dir + '/messages.json');
@@ -181,6 +208,8 @@ $('#check').onclick = async () => {
     }
     const t = meta.totals;
     const ok =
+      ada?.phone === '+12025550100' &&
+      !$('aside') &&
       !run.stopped &&
       !run.errors.length &&
       run.saved === t.chats &&

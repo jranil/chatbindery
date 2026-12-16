@@ -11,6 +11,7 @@
     <script defer src="library.js"></script>
     <script defer src="html.js"></script>
     <script defer src="store.js"></script>
+    <script defer src="obsidian.js"></script>
     <script defer src="backup.js"></script>
     <script defer src="panel.js"></script>
   </head>
@@ -32,7 +33,7 @@
         <button id="export" class="export" data-lock hidden>
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M4 15v5h16v-5M12 3v12m-5-5 5 5 5-5" /></svg
-          >Export CSV
+          >Export
         </button>
         <button
           class="icon"
@@ -81,9 +82,12 @@
               </svg>
             </button>
           </div>
+          <div class="bar quick">
+            <button id="current" class="link" data-lock>Back up open chat</button>
+            <button id="pickChats" class="link" data-lock>Choose chats</button>
+          </div>
           <p class="hint" id="warning">
-            Keep Chats → All visible. Opening chats can mark them read. WhatsApp may restrict automated
-            access.
+            Keep WhatsApp Web visible. Chats may be marked read. Automated access carries account risk.
           </p>
         </div>
         <div id="progress" hidden>

@@ -16,13 +16,14 @@
   function media(f) {
     if (f.missing) return '<small class="issue">Missing · ' + esc(f.name) + '</small>';
     const url = 'files/' + enc(f.path),
-      ext = f.path.split('.').pop().toLowerCase();
+      ext = f.path.split('.').pop().toLowerCase(),
+      audio = ['voice', 'audio'].includes(f.kind) || f.mime?.startsWith('audio/');
     let preview = '';
     if (/^(jpg|jpeg|png|webp|gif|avif)$/.test(ext))
       preview = `<img loading="lazy" src="${url}" alt="">`;
-    else if (/^(mp4|webm|mov)$/.test(ext))
+    else if (!audio && (/^(mp4|webm|mov|m4v|3gp)$/.test(ext) || f.mime?.startsWith('video/')))
       preview = `<video controls preload="none" src="${url}"></video>`;
-    else if (/^(ogg|opus|wav|mp3|m4a|oga|aac)$/.test(ext))
+    else if (audio || /^(ogg|opus|wav|mp3|m4a|oga|aac|flac|webm)$/.test(ext))
       preview = `<audio controls preload="none" src="${url}"></audio>`;
     return `<div>${preview}<a download href="${url}" dir="auto">${esc(f.name)}</a> <small>${A.bytes(f.size)}${f.preview ? ' · Web image' : ''}</small></div>`;
   }

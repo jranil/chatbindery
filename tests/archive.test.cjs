@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-for (const lib of ['format', 'model', 'library', 'html', 'store', 'backup'])
+for (const lib of ['format', 'model', 'library', 'html', 'store', 'obsidian', 'backup'])
   require('../extension/' + lib + '.js');
 const A = globalThis.Archive;
 function directory(name = 'sandbox') {
@@ -195,7 +195,7 @@ test('repair an earlier blank record once and never regress populated messages t
 test('Chrome 116+ side panel, WhatsApp-only permission and local scripts', () => {
   const base = path.join(__dirname, '../extension');
   const manifest = require('../extension/manifest.json');
-  assert.equal(manifest.version, '0.1.1');
+  assert.equal(manifest.version, require('../package.json').version);
   assert.equal(manifest.host_permissions, undefined);
   assert.deepEqual(manifest.optional_host_permissions, ['https://web.whatsapp.com/*']);
   assert.deepEqual(manifest.permissions, ['sidePanel', 'scripting']);
@@ -941,4 +941,594 @@ test('the Chrome bridge uses the active reader session when injection returns no
     [3, session, 'dayfile-stop'],
     ['stop', null, session],
   ]);
+});
+
+test('open-chat backup never lists other chats, preserves exclusions and retries older missing files', async () => {
+  const s = await setup();
+  const clip = { ...msg('clip', ''), kind: 'audio', downloadable: true };
+  const old = A.newChat('A');
+  old.archived = true;
+  old.messages = [clip, msg('last')];
+  old.lastWeb = 'last';
+  old.renderedRows = true;
+  await s.commit(old);
+  const exclude = [A.choice({ area: 'all', name: 'A' })];
+  await s.saveOptions({ ...s.options, exclude });
+  const events = [];
+  async function run() {
+    const pages = [
+      [msg('last'), msg('new')],
+      [clip, msg('last')],
+    ];
+    return new A.Backup(
+      s,
+      async (op, data) => {
+        events.push(op);
+        if (op === 'selected') return { name: 'A', openChat: true };
+        if (op === 'open') {
+          assert.ok(data.openChat);
+          return {};
+        }
+        if (op === 'page') return { data: pages.shift(), atEnd: !pages.length };
+        if (op === 'download') return { available: true, kind: 'audio', name: 'clip.mp3' };
+        if (op === 'chunk') return { encoded: btoa('123'), size: 3, mime: 'audio/mpeg' };
+      },
+      () => {},
+    ).run(false, 'current');
+  }
+  const r = await run();
+  assert.equal(r.saved, 1);
+  assert.equal(r.added, 1);
+  assert.deepEqual(
+    events.filter((x) => ['download', 'page', 'list', 'chunk'].includes(x)),
+    ['page', 'page', 'download', 'chunk'],
+  );
+  await s.load();
+  const [chat] = s.chats;
+  assert.equal(chat.archived, true);
+  assert.equal(chat.dir, old.dir);
+  assert.equal(chat.messages[0].files[0].name, 'clip.mp3');
+  assert.equal(await (await s.binary(chat, chat.messages[0].files[0])).text(), '123');
+  assert.deepEqual(s.options.exclude, exclude);
+  events.length = 0;
+  const again = await run();
+  assert.equal(again.added, 0);
+  assert.deepEqual(
+    events.filter((x) => ['download', 'page', 'list', 'chunk'].includes(x)),
+    ['page'],
+  );
+});
+test('one-off selection includes only requested chats even if the list changes', async () => {
+  const s = await setup();
+  const t = { name: 'A', area: 'all' };
+  const archived = { name: 'Z', area: 'archived' };
+  s.options.exclude = [A.choice(t)];
+  for (const scope of [[t], [archived], [t, archived]]) {
+    const names = [];
+    let name;
+    const r = await new A.Backup(
+      s,
+      async (op, arg) => {
+        if (op === 'list')
+          return {
+            items: arg === 'all' ? [t, { area: 'all', name: 'B' }] : [archived],
+            count: 1,
+            archived: arg === 'all',
+          };
+        if (op === 'open') {
+          name = arg.name;
+          names.push(name);
+          return {};
+        }
+        if (op === 'page') return { data: [msg(name)], atEnd: true };
+      },
+      () => {},
+    ).run(false, scope);
+    assert.deepEqual(
+      names,
+      scope.map((item) => item.name),
+    );
+    assert.deepEqual(r.errors, []);
+    assert.deepEqual(s.options.exclude, [A.choice(t)]);
+  }
+  const missing = await runList(s, [{ area: 'all', name: 'Other' }]).job.run(false, [t]);
+  assert.equal(missing.saved, 0);
+  assert.equal(missing.failed, 1);
+});
+test('file gaps stay recoverable. View-once items, disabled files and complete downloads are left alone', async () => {
+  const s = await setup();
+  const items = ['view once', 'voice', 'audio', 'video', 'document', 'file'].map((kind, i) => ({
+    ...msg(kind, ''),
+    kind,
+    downloadable: true,
+    name: i === 4 ? 'book.pdf' : '',
+  }));
+  const actions = [];
+  const bytes = Uint8Array.from([0, 1, 2, 127, 255, 65]);
+  const run = async () =>
+    new A.Backup(
+      s,
+      async (op, arg) => {
+        if (op === 'list') return { items: [{ name: 'A', area: 'all' }], count: 1 };
+        if (op === 'open') return {};
+        if (op === 'page') return { data: items, atEnd: true };
+        if (op === 'download') {
+          actions.push(arg.id);
+          if (arg.id === 'voice') throw Error('No longer available');
+          return { available: true, name: arg.id === 'document' ? 'book.pdf' : '' };
+        }
+        if (op === 'chunk') {
+          const { id, offset } = arg;
+          if (id === 'file' && offset) return null;
+          return {
+            encoded: Buffer.from(bytes.slice(offset, offset + 3)).toString('base64'),
+            size: bytes.length,
+            mime:
+              { audio: 'audio/mpeg', video: 'video/mp4', document: 'application/pdf' }[id] ||
+              'text/plain',
+          };
+        }
+      },
+      () => {},
+    ).run();
+  s.options.files = false;
+  await run();
+  assert.deepEqual(actions, []);
+  s.options.files = true;
+  const r = await run();
+  assert.deepEqual(actions, ['voice', 'audio', 'video', 'document', 'file']);
+  assert.equal(r.results[0].files, 3);
+  assert.equal(r.results[0].warnings, 3);
+  await s.load();
+  const [chat] = s.chats;
+  assert.equal(chat.messages[4].files[0].name, 'book.pdf');
+  for (const m of chat.messages) {
+    assert.equal('downloadable' in m, false);
+    if (m.files)
+      assert.deepEqual(new Uint8Array(await (await s.binary(chat, m.files[0])).arrayBuffer()), bytes);
+  }
+  actions.length = 0;
+  await run();
+  assert.deepEqual(actions, ['voice', 'file']);
+});
+test('Stop during a pending media download cancels the queue and keeps a readable checkpoint', async () => {
+  const s = await setup(),
+    calls = [];
+  const job = new A.Backup(
+    s,
+    async (op, arg) => {
+      calls.push(op);
+      if (op === 'list') return { items: [{ name: 'A' }, { name: 'B' }], count: 2 };
+      if (op === 'open') return {};
+      if (op === 'page')
+        return { data: [{ ...msg('m'), kind: 'video', downloadable: true }], atEnd: true };
+      if (op === 'download') {
+        queueMicrotask(() => job.stop());
+        return new Promise(() => {});
+      }
+    },
+    () => {},
+  );
+  assert.equal((await job.run()).stopped, true);
+  assert.deepEqual(calls, ['list', 'open', 'page', 'download', 'stop', 'end']);
+  await s.load();
+  assert.equal(s.chats[0].messages[0].body, 'Body m');
+  assert.equal(s.chats[0].messages[0].files, undefined);
+});
+
+test('unnamed binary downloads use PDF, voice, audio and video headers for the file extension', async () => {
+  const s = await setup();
+  const samples = [
+    ['document', '%PDF-1.7', 'pdf'],
+    ['voice', 'OggS OpusHead', 'ogg'],
+    ['audio', 'ID3abc', 'mp3'],
+    ['video', '\0\0\0\x18ftypmp42', 'mp4'],
+    ['audio', '\0\0\0\x18ftypM4A ', 'm4a'],
+  ];
+  const pages = [
+    samples.map(([kind], index) => ({ ...msg(String(index), ''), kind, available: true })),
+  ];
+  const call = callFor(pages);
+  const r = await new A.Backup(
+    s,
+    async (op, data) => {
+      if (op !== 'chunk') return call(op, data);
+      const binary = samples[Number(data.id)][1];
+      return { size: binary.length, mime: 'application/octet-stream', encoded: btoa(binary) };
+    },
+    () => {},
+  ).run();
+  assert.equal(r.downloaded, 5);
+  assert.deepEqual(
+    s.chats[0].messages.map((m) => m.files[0].path.split('.').at(-1)),
+    samples.map((x) => x[2]),
+  );
+});
+
+test('a player with an unreadable video URL falls back to Download once', async () => {
+  const s = await setup();
+  const base = callFor([[{ ...msg('vid', ''), kind: 'video', available: true }]]);
+  let requested = 0;
+  const call = async (op, data) => {
+    if (op === 'download') {
+      requested++;
+      assert.deepEqual(data, { id: 'vid', retry: true });
+      return { available: true, kind: 'video', name: 'video.mp4' };
+    }
+    if (op === 'chunk') return requested ? { encoded: btoa('data'), size: 4, mime: 'video/mp4' } : null;
+    return base(op, data);
+  };
+  const r = await new A.Backup(s, call, () => {}).run();
+  assert.equal(r.downloaded, 1);
+  assert.equal(requested, 1);
+  assert.equal(s.chats[0].messages[0].files[0].name, 'video.mp4');
+});
+
+test('update looks past a saved boundary to repair legacy media, then resumes incremental reads', async () => {
+  const store = await setup();
+  const voice = { ...msg('old-voice', ''), kind: 'voice' };
+  const clip = { ...msg('old-video', ''), kind: 'video' };
+  const chat = A.newChat('A');
+  chat.messages = [
+    msg('first'),
+    { ...voice, fileIssue: 'control' },
+    { ...clip, fileIssue: 'control' },
+    msg('overlap'),
+    msg('tail'),
+  ];
+  chat.lastWeb = 'tail';
+  chat.recentWeb = ['tail'];
+  chat.renderedRows = true;
+  await store.commit(chat);
+  const actions = [];
+  async function run(rescan = false) {
+    const pages = [
+      [msg('overlap'), msg('tail'), msg('new')],
+      [{ ...voice, downloadable: true }, { ...clip, downloadable: true }, msg('overlap')],
+      [msg('first'), voice],
+    ];
+    const call = callFor(pages, actions);
+    return new A.Backup(
+      store,
+      async (op, data) => {
+        if (op === 'download') {
+          actions.push(data.id);
+          if (data.id === clip.id && !rescan) return { issue: 'menu' };
+          return { available: true, name: data.id === clip.id ? 'video.mp4' : 'voice.ogg' };
+        }
+        if (op === 'chunk')
+          return {
+            encoded: btoa('abcd'),
+            size: 4,
+            mime: data.id === voice.id ? 'audio/ogg' : 'video/mp4',
+          };
+        return call(op, data);
+      },
+      () => {},
+    ).run(rescan);
+  }
+  const first = await run();
+  assert.equal(first.added, 1);
+  assert.equal(first.downloaded, 1);
+  assert.equal(store.chats[0].messages[1].fileIssue, undefined);
+  assert.equal(actions.filter((a) => a === 'page').length, 2);
+  assert.equal(A.status(store.chats[0].messages[2]), 'Download option missing');
+  actions.length = 0;
+  await run();
+  assert.equal(actions.filter((a) => a === 'page').length, 1);
+  assert.equal(actions.includes(voice.id), false);
+  const repair = await run(true);
+  assert.equal(repair.downloaded, 1);
+  assert.equal(actions.includes(voice.id), false);
+  await store.load();
+  assert.equal(store.chats[0].messages.length, 6);
+  assert.equal(store.chats[0].messages[2].fileIssue, undefined);
+  const html = A.chatHTML(store.chats[0]);
+  assert.match(html, /<audio controls/);
+  assert.match(html, /<video controls/);
+  assert.doesNotMatch(html, /Download option missing|File unavailable/);
+});
+test('a replacement voice note clears the stale missing file and plays by type', () => {
+  const before = {
+    ...msg('v', ''),
+    kind: 'voice',
+    fileIssue: 'read',
+    files: [{ missing: true, path: 'lost.ogg', name: 'lost.ogg', size: 2 }],
+  };
+  const after = {
+    ...msg('v', ''),
+    kind: 'voice',
+    files: [{ path: 'new.mp4', name: 'new.mp4', size: 7, mime: 'audio/mp4', kind: 'voice' }],
+  };
+  const messages = A.merge([before], [after]);
+  assert.deepEqual(messages[0].files, after.files);
+  assert.equal(A.status(messages[0]), '');
+  const html = A.chatHTML({ ...A.newChat('Test'), messages });
+  assert.match(html, /<audio controls preload="none" src="files\/new.mp4"/);
+  assert.doesNotMatch(html, /lost.ogg/);
+});
+
+test('a voice note gone from the web stays in the archive without forcing another full scan', async () => {
+  const store = await setup();
+  const chat = A.newChat('A');
+  chat.messages = [msg('first'), { ...msg('gone', ''), kind: 'voice' }, msg('middle'), msg('tail')];
+  chat.renderedRows = true;
+  chat.lastWeb = 'tail';
+  await store.commit(chat);
+  const pages = () => [
+    [msg('middle'), msg('tail')],
+    [msg('first'), msg('middle')],
+  ];
+  const actions = [];
+  await collect(store, pages(), actions);
+  assert.equal(actions.filter((op) => op === 'page').length, 2);
+  const archived = store.chats[0].messages.find((m) => m.id === 'gone');
+  assert.equal(A.status(archived), 'Message no longer visible');
+  actions.length = 0;
+  await collect(store, pages(), actions);
+  assert.equal(actions.filter((op) => op === 'page').length, 1);
+  assert.equal(store.chats[0].messages.length, 4);
+});
+
+test('default update skips a complete, unchanged sidebar row and checks changed or ambiguous rows', async () => {
+  const s = await setup();
+  const item = { area: 'all', index: 0, name: 'A', previewKey: 'previous' };
+  let messages = [msg('a')];
+  const operations = [];
+  const run = async (rescan = false, scope = null) => {
+    operations.length = 0;
+    return new A.Backup(
+      s,
+      async (op, arg) => {
+        operations.push(op);
+        if (op === 'list') return { items: [{ ...item }], count: 1 };
+        if (op === 'open') return { group: false, previewKey: item.previewKey };
+        if (op === 'page') return { data: messages, atEnd: true };
+        if (op === 'profile') return '';
+      },
+      () => {},
+    ).run(rescan, scope);
+  };
+  assert.equal((await run()).saved, 1);
+  await s.load();
+  const steady = await run();
+  assert.equal(steady.unchanged, 1);
+  assert.equal(steady.saved, 0);
+  assert.ok(!operations.some((op) => ['open', 'page', 'profile'].includes(op)));
+  await run(false, [item]);
+  assert.ok(operations.includes('page'));
+  assert.ok(!operations.includes('profile'));
+  await run(true);
+  assert.ok(operations.includes('profile'));
+  for (const field of ['unread', 'duplicate']) {
+    item[field] = true;
+    await run();
+    assert.ok(operations.includes('open'));
+    delete item[field];
+  }
+  messages = [msg('a'), msg('b')];
+  item.previewKey = 'changed';
+  assert.equal((await run()).added, 1);
+  assert.equal((await run()).unchanged, 1);
+  delete item.previewKey;
+  await run();
+  assert.ok(operations.includes('page'));
+  assert.equal(s.chats[0].previewKey, undefined);
+});
+
+test('incomplete archives and missing bytes always get checked even if the sidebar preview matches', async () => {
+  for (const incomplete of [
+    { renderedRows: false },
+    { unknown: true },
+    { missing: true },
+    { missingProfile: true },
+  ]) {
+    const s = await setup();
+    const c = A.newChat('A');
+    c.messages = [{ ...msg('a'), unknown: !!incomplete.unknown }];
+    if (incomplete.missing)
+      c.messages[0].files = [{ name: 'a.pdf', size: 20, path: 'a.pdf', missing: true }];
+    c.lastWeb = 'a';
+    c.renderedRows = incomplete.renderedRows !== false;
+    c.profileChecked = !incomplete.missingProfile;
+    c.previewKey = 'preview';
+    await s.commit(c);
+    const calls = [];
+    const base = callFor([[msg('a')]], calls);
+    const report = await new A.Backup(
+      s,
+      async (op, data) => {
+        if (op === 'list')
+          return { items: [{ area: 'all', name: 'A', previewKey: 'preview' }], count: 1 };
+        return base(op, data);
+      },
+      () => {},
+    ).run();
+    assert.equal(report.unchanged, 0);
+    assert.ok(calls.includes('page'));
+  }
+});
+
+test('the same saved web ID at the tail stops history even if its content is unsupported', async () => {
+  const s = await setup();
+  const tail = { ...msg('call', ''), unknown: true };
+  await collect(s, [[msg('first'), tail]]);
+  const calls = [];
+  const r = await collect(s, [[tail], [msg('first'), tail]], calls);
+  assert.equal(r.added, 0);
+  assert.equal(calls.filter((op) => op === 'page').length, 1);
+  assert.ok(!calls.includes('profile'));
+  assert.equal(s.chats[0].messages.length, 2);
+});
+
+test('sidebar checks ignore unread and current-minute previews and change with the date or body', async () => {
+  const script = fs.readFileSync(path.join(__dirname, '../extension/reader.js'), 'utf8');
+  const { sidebarPreview, previewKey } = vm.runInNewContext(
+    script.replace('  return session;\n})();', '  return { sidebarPreview, previewKey };\n})();'),
+    {
+      document: new EventTarget(),
+      crypto,
+      TextEncoder,
+      Date: class extends Date {
+        constructor() {
+          super(2026, 11, 16, 15, 24, 10);
+        }
+      },
+    },
+  );
+  const key = (stamp, body = 'Hello', unread = false) =>
+    previewKey(
+      sidebarPreview(
+        {
+          innerText: ['Ada', stamp, body].join('\n'),
+          querySelector: () => ({ innerText: body, querySelectorAll: () => [] }),
+        },
+        { name: 'Ada', unread },
+      ),
+    );
+  assert.equal(await key('15:24'), '');
+  assert.equal(await key('3:24 PM'), '');
+  assert.equal(await key('۱۵:۲۴'), '');
+  assert.equal(await key('15:22', 'Hello', true), '');
+  assert.equal(await key('unknown'), '');
+  assert.equal(await key('15:22', ''), '');
+  const baseline = await key('15:22');
+  assert.match(baseline, /^[0-9a-f]{64}$/);
+  assert.equal(await key('15:22'), baseline);
+  assert.notEqual(await key('15:22', 'Changed'), baseline);
+  assert.notEqual(await key('Yesterday'), baseline);
+  assert.notEqual(await key('12/14/2026'), await key('12/15/2026'));
+});
+
+test('Obsidian folder is self-contained, dated, searchable, and safe to copy inside another vault', async () => {
+  const s = await setup();
+  const chat = A.newChat('Mira [work] #1 (print)');
+  const group = A.newChat('تیم طراحی | #۱', true);
+  const pdf = await s.put(chat, new Blob(['%PDF-1.5'], { type: 'application/pdf' }), {
+    name: 'agenda (1) #draft.pdf',
+    kind: 'document',
+  });
+  const voice = await s.put(group, new Blob(['OggS local'], { type: 'audio/ogg' }), {
+    name: 'voice.opus',
+    kind: 'voice',
+  });
+  const repeat = await s.put(chat, new Blob(['OggS local'], { type: 'audio/ogg' }), {
+    name: 'other.ogg',
+    kind: 'voice',
+  });
+  const payload = await s.put(chat, new Blob(['![[secret]]']), {
+    name: 'attachment.md',
+    kind: 'document',
+  });
+  chat.phone = '+12025550125';
+  chat.messages = [
+    { ...msg('1', 'start'), sender: chat.name, at: '2026-11-09T13:10', files: [pdf, repeat, payload] },
+    {
+      ...msg(
+        '2',
+        '![[secret]]\n![pixel](https://example.org/p.png)\n<img src="https://example.org/">\n#topic',
+      ),
+      at: '2026-12-01T13:11',
+      previous: ['before'],
+    },
+    { ...msg('3', ''), files: [{ name: 'missing.pdf', path: 'missing.pdf', size: 2, missing: true }] },
+  ];
+  group.messages = [{ ...msg('4', 'سلام'), sender: 'مهسا', at: '2026-12-02T17:02', files: [voice] }];
+  await s.commit(chat);
+  await s.commit(group);
+  const result = await A.exportObsidian(s);
+  assert.deepEqual(result, { chats: 2, written: 4, files: 3, copied: 3, missing: 1, protected: [] });
+  const root = s.root.map.get('Obsidian');
+  const files = root.map.get('Attachments');
+  assert.equal(files.map.size, 3);
+  assert.ok([...files.map.keys()].some((k) => k.endsWith('.md.bin')));
+  const index = await read(root, 'ChatBindery.md');
+  const contacts = await read(root, 'Contacts.md');
+  assert.match(index, /## Chats/);
+  assert.match(index, /## Groups/);
+  assert.match(contacts, /\+12025550125/);
+  const chatNote = [...root.map.get('Chats').map.keys()][0];
+  const groupNote = [...root.map.get('Groups').map.keys()][0];
+  const body = await read(root.map.get('Chats'), chatNote);
+  const team = await read(root.map.get('Groups'), groupNote);
+  assert.ok(body.indexOf('## 2026-12-01') < body.indexOf('## 2026-11-09'));
+  assert.match(body, /Previous text/);
+  assert.match(body, /Missing file/);
+  assert.doesNotMatch(body, /!\[\[secret|!\[pixel|<img|^#topic/m);
+  assert.match(team, /سلام/);
+  assert.match(team, /مهسا/);
+  assert.match(team, /!\[\]\(\.\.\/Attachments\/.*\.ogg\)/);
+  // Follow every generated Markdown link from two different vault depths.
+  for (const base of ['', 'My vault/Archive/']) {
+    const allPaths = new Set([
+      base + 'ChatBindery.md',
+      base + 'Contacts.md',
+      base + 'Chats/' + chatNote,
+      base + 'Groups/' + groupNote,
+      ...[...files.map.keys()].map((n) => base + 'Attachments/' + n),
+    ]);
+    for (const [dir, note] of [
+      ['', index],
+      ['', contacts],
+      ['Chats', body],
+      ['Groups', team],
+    ]) {
+      const refs = [...note.matchAll(/(?<!\\)\]\(([^)\n]+)\)/g)];
+      assert.ok(refs.length > 0);
+      for (const [, url] of refs) {
+        const resolved = path.posix.normalize(base + dir + (dir ? '/' : '') + decodeURIComponent(url));
+        assert.ok(allPaths.has(resolved), resolved);
+      }
+    }
+  }
+  const again = await A.exportObsidian(s);
+  assert.equal(again.written, 0);
+  assert.equal(again.copied, 0);
+});
+
+test('Obsidian refresh extends generated notes, preserves edits and refuses unrelated folders', async () => {
+  const s = await setup();
+  const a = A.newChat('Same'),
+    b = A.newChat('Same');
+  a.messages = [msg('a')];
+  b.messages = [msg('b')];
+  await s.commit(a);
+  await s.commit(b);
+  await A.exportObsidian(s);
+  const root = s.root.map.get('Obsidian'),
+    notes = root.map.get('Chats');
+  assert.equal(notes.map.size, 2);
+  const [one, two] = [...notes.map.keys()];
+  const original = await read(notes, one);
+  await A.storeIO.write(notes, one, original + 'Personal annotation\n');
+  await A.storeIO.write(root, 'Personal.md', 'Leave me alone');
+  for (const c of s.chats) c.messages.push(msg('new', 'Latest change'));
+  const r = await A.exportObsidian(s);
+  assert.deepEqual(r.protected, ['Chats/' + one]);
+  assert.equal(await read(notes, one), original + 'Personal annotation\n');
+  assert.equal(await read(root, 'Personal.md'), 'Leave me alone');
+  assert.match(await read(notes, two), /Latest change/);
+  assert.equal((await A.exportObsidian(s)).written, 0);
+  root.map.delete('.chatbindery.json');
+  await assert.rejects(A.exportObsidian(s), /already in use/);
+  assert.equal(await read(root, 'Personal.md'), 'Leave me alone');
+});
+
+test('Obsidian export can stop before copying files and resume without touching archive data', async () => {
+  const s = await setup();
+  const c = A.newChat('Ada');
+  const file = await s.put(c, new Blob(['abc']), { kind: 'document', name: 'page.pdf' });
+  c.messages = [{ ...msg('one'), files: [file] }];
+  await s.commit(c);
+  const controller = new AbortController();
+  await assert.rejects(
+    A.exportObsidian(s, () => controller.abort(), controller.signal),
+    { name: 'AbortError' },
+  );
+  const result = await A.exportObsidian(s);
+  assert.equal(result.copied, 1);
+  const dir = s.root.map.get('Obsidian').map.get('Attachments');
+  await A.storeIO.write(dir, [...dir.map.keys()][0], 'xyz');
+  await assert.rejects(A.exportObsidian(s), /Changed attachment/);
+  assert.equal(await (await s.binary(c, file)).text(), 'abc');
 });

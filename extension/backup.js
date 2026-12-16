@@ -52,24 +52,72 @@
     };
     return call;
   }
-  async function collect(call, id, stop) {
+  // WhatsApp may serve a binary with no type or file extension.
+  function fileType(data, kind) {
+    const header = String.fromCharCode(...data.subarray(0, 12));
+    if (header.startsWith('%PDF-')) return 'application/pdf';
+    if (header.startsWith('OggS')) return 'audio/ogg';
+    if (header.startsWith('RIFF') && header.endsWith('WAVE')) return 'audio/wav';
+    if (header.startsWith('ID3')) return 'audio/mpeg';
+    const audio = kind === 'voice' || kind === 'audio';
+    if (header.slice(4, 8) === 'ftyp') return audio ? 'audio/mp4' : 'video/mp4';
+    if (header.startsWith('\x1a\x45\xdf\xa3')) return audio ? 'audio/webm' : 'video/webm';
+    return '';
+  }
+  async function collect(call, id, stop, kind) {
+    const chunks = [];
     let offset = 0,
-      blob,
-      size;
+      size,
+      mime,
+      detected;
     do {
       if (stop()) throw Error('Stopped');
       const part = await call('chunk', { id, offset });
       if (!part?.encoded || !Number.isSafeInteger(part.size) || part.size < 1) return null;
-      if (!blob) {
-        blob = new Blob([], { type: part.mime });
+      if (!offset) {
         size = part.size;
+        mime = part.mime;
       }
-      if (size !== part.size) return null;
-      const data = Uint8Array.from(atob(part.encoded), (c) => c.charCodeAt(0));
-      blob = new Blob([blob, data], { type: blob.type });
+      if (size !== part.size || mime !== part.mime) return null;
+      const data = Uint8Array.fromBase64
+        ? Uint8Array.fromBase64(part.encoded)
+        : Uint8Array.from(atob(part.encoded), (c) => c.charCodeAt(0));
+      if (!data.length || offset + data.length > size) return null;
+      if (!offset && (!mime || mime === 'application/octet-stream')) detected = fileType(data, kind);
+      chunks.push(new Blob([data]));
       offset += data.length;
     } while (offset < size);
-    return blob.size === size ? blob : null;
+    return new Blob(chunks, { type: detected || mime });
+  }
+  const needsFile = (m) =>
+    m.kind && m.kind !== 'view once' && !m.files?.some((f) => !f.missing && !f.preview);
+  // Older readers did not try the message context menu. Give those gaps
+  // one more pass, including notes behind the last incremental checkpoint.
+  const missedMedia = (m) =>
+    ((!m.fileIssue || m.fileIssue === 'control') && ['voice', 'audio', 'video'].includes(m.kind)) ||
+    (m.kind === 'document' && !m.name && m.fileIssue === 'timeout');
+  function alreadySaved(chats, item, options) {
+    if (!item.previewKey || item.unread || item.duplicate) return false;
+    const matches = chats.filter((c) => c.source === 'web' && c.name === item.name);
+    if (matches.length !== 1) return false;
+    const c = matches[0];
+    if (
+      !c.renderedRows ||
+      !c.lastWeb ||
+      c.previewKey !== item.previewKey ||
+      !!c.archived !== (item.area === 'archived') ||
+      (item.group && !c.group)
+    )
+      return false;
+    if (options.profilePhones && !c.group && !c.phone && !c.profileChecked && !A.phoneNumber(c.name))
+      return false;
+    return !c.messages.some(
+      (m) =>
+        m.cut ||
+        m.unknown ||
+        m.files?.some((f) => f.missing) ||
+        (options.files && needsFile(m) && !m.files?.some((f) => f.preview)),
+    );
   }
   class Backup {
     constructor(store, call, update, canSkip = () => {}) {
@@ -95,11 +143,13 @@
         listed: 0,
         expected: 0,
         skipped: 0,
+        unchanged: 0,
         announcements: [],
         manual: [],
         failed: 0,
         saved: 0,
         added: 0,
+        downloaded: 0,
         results: [],
         errors: [],
       };
@@ -142,7 +192,10 @@
           clearTimeout(timer);
           // Listing scrolls the entire sidebar and can take minutes.
           if (!this.hidden && op !== 'list')
-            timer = setTimeout(() => reject(Error('Timed out reading ' + op + '.')), this.readTimeout);
+            timer = setTimeout(
+              () => reject(Error('Timed out reading ' + op + '.')),
+              op === 'download' ? this.readTimeout * 4 : this.readTimeout,
+            );
         };
         this.watchRead();
       });
@@ -181,6 +234,59 @@
         await this.close();
       }
     }
+    async attachment(c, row, progress) {
+      const signal = this.active.signal;
+      const label = row.name || row.kind;
+      this.update(progress + ' · ' + (row.downloadable ? 'Downloading ' : 'Saving ') + label);
+      let blob;
+      try {
+        const readFile = () => collect(this.read.bind(this), row.id, () => signal.aborted, row.kind);
+        if (row.available && !row.downloadable) blob = await readFile();
+        // A video player can expose a streaming URL that isn't a readable file.
+        const retry =
+          !blob &&
+          row.available &&
+          !row.downloadable &&
+          ['video', 'voice', 'audio', 'document'].includes(row.kind);
+        if (row.downloadable || retry) {
+          let ready = await this.read('download', { id: row.id, retry: !!retry });
+          if (ready?.available) {
+            blob = await readFile();
+            // A direct download can reveal a streaming player instead of a file.
+            // Ask for the message menu once, without playing the stream.
+            if (!blob && ready.fromPlayer) {
+              ready = await this.read('download', { id: row.id, retry: true, menuOnly: true });
+              if (ready?.available) blob = await readFile();
+            }
+          }
+          if (blob) {
+            row.name = ready.name || row.name;
+            if (row.kind === 'file' || row.kind === 'photo') row.kind = ready.kind || row.kind;
+            row.preview = !!ready.preview;
+          } else if (row.available && row.preview) blob = await readFile();
+          else row.fileIssue = ready?.issue || 'read';
+        }
+      } catch (err) {
+        signal.throwIfAborted();
+        if (
+          /WhatsApp Web closed|no tab with id|cannot access contents|stopped responding|session changed|Chat changed|selection changed/i.test(
+            err.message,
+          )
+        )
+          throw err;
+        row.fileIssue = 'read';
+        return;
+      }
+      signal.throwIfAborted();
+      if (!blob?.size) {
+        row.fileIssue ||= 'read';
+        return;
+      }
+      delete row.fileIssue;
+      if (row.kind === 'file') row.kind = A.kind(row.name || '', blob.type);
+      row.files = [await this.store.put(c, blob, row)];
+      row.name ||= row.files[0].name;
+    }
     async capture(t, rescan, progress) {
       const open = (item) =>
         this.read('open', {
@@ -204,13 +310,16 @@
       const { group, announcement } = opened;
       if (announcement) return null;
       let c,
+        downloaded = 0,
         existing,
         previous,
         coverage = '',
         phone = false,
         stalled = 0,
         boundary,
+        reachedBoundary = false,
         previousGap = false,
+        retryFiles,
         disjoint = false;
       const seen = new Map(),
         pending = new Set(),
@@ -255,8 +364,17 @@
         if (!c) {
           const old = A.findChat(this.store.chats, t, batch);
           c = old ? { ...old } : this.store.startChat(t, group || batch.some((m) => m.group));
-          c.archived = t.area === 'archived';
+          if (!t.openChat) c.archived = t.area === 'archived';
           existing = new Map(c.messages.map((m) => [m.id, m]));
+          if (this.store.options.files)
+            retryFiles = new Set(
+              c.messages
+                .filter(
+                  (m) =>
+                    needsFile(m) && !m.files?.some((f) => f.preview) && (t.openChat || missedMedia(m)),
+                )
+                .map((m) => m.id),
+            );
           // A deleted last message must not force a full scan. Use real, recent
           // web IDs, never timestamps, pending rows or manually attached files.
           const draft = c.coverage === 'Interrupted · retry';
@@ -268,7 +386,7 @@
                 (id) => existing.has(id) && !existing.get(id).unknown && !id.startsWith('file:'),
               ),
             );
-            if (c.lastWeb && existing.has(c.lastWeb) && !existing.get(c.lastWeb).unknown)
+            if (c.lastWeb && existing.has(c.lastWeb) && !c.lastWeb.startsWith('file:'))
               boundary.add(c.lastWeb);
           }
         }
@@ -283,11 +401,12 @@
           if (!seen.has(id) && (!existing.has(id) || existing.get(id).unknown)) pending.add(id);
         }
         // Persist the transcript before the first attachment can create a files-only folder.
-        if (!c.updated && this.store.options.files && batch.some((m) => m.available))
+        if (!c.updated && this.store.options.files && batch.some((m) => m.available || m.downloadable))
           await checkpoint(freshRows(batch));
         for (const m of batch) {
           this.active.signal.throwIfAborted();
           pending.delete(m.id);
+          retryFiles?.delete(m.id);
           const saved = existing.get(m.id);
           const prior = seen.get(m.id);
           if (prior && m.unknown && (prior.body || prior.kind || prior.files?.length)) continue;
@@ -299,22 +418,26 @@
           if (!m.sender && prior?.sender) row.sender = prior.sender;
           if (
             this.store.options.files &&
-            m.available &&
+            (m.available || m.downloadable) &&
+            m.kind !== 'view once' &&
             !attempted.has(m.id) &&
-            !saved?.files?.some((f) => !f.missing)
+            !saved?.files?.some((f) => !f.missing && (!f.preview || (m.preview && !m.downloadable)))
           ) {
             attempted.add(m.id);
-            this.update(progress + ' · Saving ' + m.kind);
-            const blob = await collect(this.read.bind(this), m.id, () => this.stopped);
-            if (blob) row.files = [await this.store.put(c, blob, m)];
+            await this.attachment(c, row, progress);
+            this.active.signal.throwIfAborted();
+            if (row.files) downloaded++;
           }
+          if (prior?.files && !m.name) row.name = prior.name;
           if (!m.stamp && prior?.stamp) row.stamp = prior.stamp;
           if (!row.day && prior?.day) row.day = prior.day;
           seen.set(m.id, row);
         }
         this.update(progress + ' · ' + seen.size.toLocaleString() + ' messages · page ' + (page + 1));
         phone ||= snap.phone;
-        if (boundary && batch.some((m) => !m.unknown && boundary.has(m.id))) {
+        reachedBoundary ||=
+          boundary && batch.some((m) => boundary.has(m.id) && (!m.unknown || m.id === c.lastWeb));
+        if (!retryFiles?.size && reachedBoundary) {
           previousGap = c.renderedRows === false;
           coverage = c.coverage || 'Reached previous backup';
           break;
@@ -335,13 +458,14 @@
         !c.group &&
         !group &&
         !A.phoneNumber(c.name) &&
-        (!c.phone || rescan) &&
+        ((!c.phone && !c.profileChecked) || rescan) &&
         ![...seen.values()].some((m) => m.group)
       ) {
         this.update(progress + ' · Contact info');
         try {
           const number = A.phoneNumber(await this.read('profile'));
           if (number) c.phone = number;
+          c.profileChecked = true;
         } catch (e) {
           // A failed optional lookup should not discard a completed transcript.
           this.active.signal.throwIfAborted();
@@ -365,6 +489,14 @@
       const fresh = freshRows();
       const before = c.messages.length;
       c.messages = A.merge(c.messages, fresh);
+      // A note that disappeared from Web must not force every subsequent
+      // update back to the top. An explicit rescan still retries it.
+      if (!partial && retryFiles?.size)
+        c.messages = c.messages.map((m) =>
+          retryFiles.has(m.id) && missedMedia(m) ? { ...m, fileIssue: 'row' } : m,
+        );
+      if (!partial && opened.previewKey) c.previewKey = opened.previewKey;
+      else delete c.previewKey;
       c.renderedRows = !partial;
       c.coverage = partial ? 'History gap · rescan' : coverage;
       c.lastWeb = partial ? '' : fresh.at(-1).id;
@@ -382,6 +514,8 @@
         baseline.coverage === c.coverage &&
         baseline.archived === c.archived &&
         baseline.phone === c.phone &&
+        baseline.profileChecked === c.profileChecked &&
+        baseline.previewKey === c.previewKey &&
         baseline.renderedRows === c.renderedRows &&
         baseline.lastWeb === c.lastWeb &&
         JSON.stringify(baseline.recentWeb) === JSON.stringify(c.recentWeb) &&
@@ -390,17 +524,31 @@
             m === baseline.messages[i] || JSON.stringify(m) === JSON.stringify(baseline.messages[i]),
         );
       const saved = unchanged ? baseline : await this.store.commit(c);
-      return { ...A.summary(saved), added: saved.messages.length - before, partial, issue };
+      return { ...A.summary(saved), added: saved.messages.length - before, downloaded, partial, issue };
     }
-    async run(rescan = false) {
+    async run(rescan = false, scope = null) {
       const r = this.report;
       const exclude = new Set(this.store.options.exclude);
+      const single = scope === 'current';
+      const picked = Array.isArray(scope) ? new Map(scope.map((item) => [choice(item), item])) : null;
       let archived = false;
       try {
-        for (const which of ['all', 'archived']) {
+        for (const which of single ? ['current'] : ['all', 'archived']) {
           if (this.stopped || (which === 'archived' && !archived)) break;
-          const list = await this.listing(which);
-          archived = list.archived;
+          if (picked && ![...picked.values()].some((item) => item.area === which)) {
+            // An archive-only run can go straight to the Archived list.
+            archived = which === 'all';
+            continue;
+          }
+          let list;
+          if (single) {
+            this.update('Reading open chat…');
+            list = { items: [await this.read('selected')] };
+            r.listed = r.expected = 1;
+          } else {
+            list = await this.listing(which);
+            archived = list.archived;
+          }
           const savedNames = new Set(
             this.store.chats
               .filter((c) => c.source === 'web' && c.coverage !== 'Interrupted · retry')
@@ -408,7 +556,13 @@
           );
           // Check unread chats immediately, then unsaved chats. Don't keep
           // retrying previously failed rows ahead of new activity on every update.
-          const queue = list.items.slice();
+          const queue = picked
+            ? list.items.filter((t) => picked.delete(choice(t)))
+            : list.items.slice();
+          if (picked) {
+            r.listed -= list.items.length - queue.length;
+            r.expected = scope.length;
+          }
           const failed = new Set(
             (this.store.last?.saved ? this.store.last.errors : []).map((e) => e.split(' · ')[0]),
           );
@@ -417,7 +571,7 @@
           if (!rescan) queue.sort((a, b) => priority(a) - priority(b));
           for (const [i, t] of queue.entries()) {
             if (this.stopped) break;
-            if (exclude.has(choice(t))) {
+            if (!single && !picked && exclude.has(choice(t))) {
               r.skipped++;
               continue;
             }
@@ -425,11 +579,21 @@
               r.announcements.push(t.name);
               continue;
             }
+            // Explicit selections and rescans always inspect the actual messages.
+            if (
+              !single &&
+              !picked &&
+              !rescan &&
+              alreadySaved(this.store.chats, t, this.store.options)
+            ) {
+              r.unchanged++;
+              continue;
+            }
             const label =
               (which === 'archived' ? 'Archived · ' : '') +
               (i + 1) +
               ' / ' +
-              list.items.length +
+              queue.length +
               ' · ' +
               t.name;
             this.active = new AbortController();
@@ -444,6 +608,7 @@
               r.results.push(result);
               r.saved++;
               r.added += result.added;
+              r.downloaded += result.downloaded;
               if (result.partial) r.errors.push(t.name + ' · ' + result.issue + '.');
             } catch (e) {
               if (this.stopped) break;
@@ -475,14 +640,22 @@
           }
           if (which === 'archived' && !this.stopped) await this.read('back');
         }
+        if (picked && !this.stopped)
+          for (const t of picked.values()) {
+            r.failed++;
+            r.errors.push(t.name + ' · Selection changed. Choose this chat again.');
+          }
       } catch (e) {
+        if (!this.stopped && single && !r.listed) throw e;
         if (!this.stopped) r.errors.push(e.message);
       } finally {
         await this.close();
         r.stopped = this.stopped;
         r.ended = new Date().toISOString();
-        this.update('Saving index…');
-        await this.store.finish(r);
+        if (!single || r.listed || this.stopped) {
+          this.update('Saving index…');
+          await this.store.finish(r);
+        }
       }
       return r;
     }

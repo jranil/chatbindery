@@ -1,6 +1,7 @@
 const $ = (s) => document.querySelector(s);
 const names = ['Ada', 'Design group', 'Case files', 'Archived chat'];
 const recovery = location.search === '?recovery';
+const attachments = location.search === '?media';
 // Simulate a background tab while keeping the panel usable.
 let hidden = false;
 const nativeHidden = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden').get;
@@ -103,6 +104,44 @@ function show(n) {
       [5, '', '<a download="example.txt" href="' + media + '">Text</a>'],
       [6, '', '<video preload="none" src="' + video + '"></video>'],
     );
+  if (attachments && n === 0)
+    entries.push(
+      [
+        5,
+        '',
+        '<div data-testid="ptt_audio_body"><button data-fetch="voice"><span data-icon="download">↓</span></button></div>',
+      ],
+      [
+        6,
+        '',
+        '<div data-testid="audio-message"><button data-fetch="audio" aria-label="دانلود">↓</button></div>',
+      ],
+      [
+        7,
+        '',
+        '<div data-testid="video-thumb"><button data-fetch="video" data-testid="media-state-download">↓</button></div>',
+      ],
+      [
+        8,
+        '',
+        '<div data-testid="document-thumb"><span title="report.pdf">report.pdf</span><button data-fetch="pdf" aria-label="Download">↓</button></div>',
+      ],
+      [
+        9,
+        '',
+        '<div data-testid="document-thumb"><span title="notes.txt">notes.txt</span><button data-fetch="menu" data-icon="down-context">Options</button></div>',
+      ],
+      [
+        10,
+        '',
+        '<div data-testid="view-once"><button data-fetch="forbidden" aria-label="Download">↓</button></div>',
+      ],
+      [
+        11,
+        'Ordinary message',
+        '<div data-testid="quoted"><button data-fetch="forbidden" aria-label="Download">↓</button></div>',
+      ],
+    );
   const title = move ? 'Changed title' : names[n];
   move = false;
   $('#main').innerHTML =
@@ -125,7 +164,8 @@ function show(n) {
               id +
               ', 11/27/2026] Jo: "><span data-testid="selectable-text">' +
               msg +
-              '</span></div>'
+              '</span></div>' +
+              (extra || '')
             : extra) +
           '<span data-testid="msg-meta">12:0' +
           id +
@@ -133,6 +173,67 @@ function show(n) {
       )
       .join('') +
     '</div>';
+  if (attachments)
+    for (const button of document.querySelectorAll('[data-fetch]')) {
+      button.onclick = () => {
+        const kind = button.dataset.fetch;
+        if (kind === 'forbidden') throw Error('Invalid download');
+        console.log('download:' + kind);
+        if (kind === 'menu') {
+          const item = document.createElement('button');
+          item.setAttribute('role', 'menuitem');
+          item.textContent = 'Download';
+          item.onclick = () => {
+            button.outerHTML = '<a href="' + media + '" download="notes.txt">Save</a>';
+            item.remove();
+          };
+          document.body.append(item);
+          return;
+        }
+        setTimeout(() => {
+          if (kind === 'pdf') {
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob(['%PDF-1.5 document'], { type: 'application/pdf' }));
+            a.hidden = true;
+            a.download = 'report.pdf';
+            document.body.append(a);
+            a.click();
+            URL.revokeObjectURL(a.href);
+            a.remove();
+            return;
+          }
+          if (kind === 'video') {
+            const player = document.createElement('div');
+            player.innerHTML =
+              '<button data-icon="video-play">Play</button><button data-icon="down-context">Options</button>';
+            player.firstChild.onclick = () => {
+              throw Error('Unexpected playback');
+            };
+            player.lastChild.onclick = () => {
+              const action = document.createElement('button');
+              action.setAttribute('role', 'menuitem');
+              action.textContent = 'Download';
+              action.onclick = () => {
+                player.outerHTML = '<video preload="none" src="' + video + '"></video>';
+                action.remove();
+              };
+              document.body.append(action);
+            };
+            button.replaceWith(player);
+            return;
+          }
+          const el = document.createElement('audio');
+          el.preload = 'none';
+          const url = URL.createObjectURL(
+            new Blob([kind + ' bytes'], {
+              type: kind === 'voice' ? 'audio/ogg; codecs=opus' : 'audio/mpeg',
+            }),
+          );
+          el.innerHTML = '<source src="' + url + '">';
+          button.replaceWith(el);
+        }, 200);
+      };
+    }
   $('#main header span').onclick = () => {
     const drawer = document.createElement('aside');
     drawer.dataset.testid = 'drawer-right';

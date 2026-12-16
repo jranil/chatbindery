@@ -34,8 +34,9 @@
     for (const n of all('p,div', copy)) if (n.nextSibling) n.append('\n');
     return tidy(copy.textContent);
   }
-  const ignore =
-    '[data-testid*="quoted"],[data-testid*="profile-picture"],[data-testid*="avatar"],[data-testid*="reaction"],[data-testid*="link-preview"],[data-testid="reply-context"],footer,[hidden]';
+  const outsideMedia =
+    '[data-testid*="quoted"],[data-testid*="profile-picture"],[data-testid*="avatar"],[data-testid*="reaction"],[data-testid*="link-preview"],[data-testid="reply-context"],footer';
+  const ignore = outsideMedia + ',[hidden]';
   const match = (s, p) => all(s, p).find((e) => !e.closest(ignore));
   const cleanTitle = (el) => tidy(el?.title || plain(el));
   const pane = () => $('#pane-side') || $('[data-testid=chat-list]')?.parentElement;
@@ -206,6 +207,37 @@
     return { name, index, group, unread, announcement, area, el, marker, target };
   }
   const rows = () => all('[role=row]', pane()).filter(visible).map(rowInfo).filter(Boolean);
+  // Compare dated sidebar previews only when the row is unambiguous. A
+  // minute that's still in progress could contain two identical messages.
+  function sidebarPreview(el, item) {
+    if (!el || item.unread) return '';
+    const preview = $('[data-testid=cell-frame-secondary]', el);
+    const rest = text(el).replace(item.name, '').trim();
+    const stamp = rest
+      .split('\n')[0]
+      ?.trim()
+      .replace(/[۰-۹٠-٩]/g, (c) => String(c.charCodeAt(0) & 15));
+    const clock = stamp.match(/^(\d{1,2}):(\d{2})(?:\s*([ap])\.?m\.?)?$/i);
+    if (!clock && !dayLabels.test(stamp)) return '';
+    const now = new Date();
+    if (clock) {
+      const h = clock[3] ? (Number(clock[1]) % 12) + (/p/i.test(clock[3]) ? 12 : 0) : Number(clock[1]);
+      if (h * 60 + Number(clock[2]) >= now.getHours() * 60 + now.getMinutes() - 1) return '';
+    }
+    const body = preview || el;
+    const label = preview ? text(preview) : rest.split('\n').slice(1).join(' ');
+    const icons = all('[data-icon],img[alt]', body)
+      .map((e) => e.dataset.icon || e.alt)
+      .filter(Boolean);
+    if (!label && !icons.length) return '';
+    const day = /^\d{1,4}[./-]/.test(stamp) ? '' : now.toDateString();
+    return JSON.stringify([day, stamp, label, icons]);
+  }
+  async function previewKey(preview) {
+    if (!preview) return '';
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(preview));
+    return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('');
+  }
   async function back() {
     if (!inArchive) return;
     await check();
@@ -286,6 +318,7 @@
           throw Error('Chat order changed. Try again when the list settles.');
         }
         count = Math.max(count, item.index + 1);
+        item.previewKey = sidebarPreview(el, item);
         map.set(item.index, item);
       }
       return true;
@@ -326,6 +359,11 @@
     const freq = new Map();
     for (const t of items) freq.set(t.name, (freq.get(t.name) || 0) + 1);
     for (const t of items) t.duplicate = freq.get(t.name) > 1;
+    await Promise.all(
+      items.map(async (item) => {
+        item.previewKey = await previewKey(item.previewKey);
+      }),
+    );
     return { archived, items, count: Math.max(count, items.length, items.at(-1)?.index + 1 || 0) };
   }
 
@@ -334,11 +372,18 @@
     await check(token);
     if (!current || title() !== current.title || !panel())
       throw Error('Chat changed. Skipped this chat.');
-    const selected = rows().find((r) => r.marker.getAttribute('aria-selected') === 'true');
+    const selected = selectedRow();
     if (selected && !same(selected, current)) throw Error('Chat selection changed.');
   }
+  const voiceNote =
+    '[data-testid*=ptt],[data-testid*=voice-note],[data-testid*=voice-message],[data-icon*=ptt],[data-icon*=voice-note],[aria-label*="voice message" i],[aria-label*="voice note" i],[aria-label*="پیام صوتی"]';
+  const videoNote =
+    '[data-testid*=ptv],[data-icon*=ptv],[data-testid*=video-note],[data-icon*=video-note],[data-testid*=video-message],[aria-label*="Picture-in-picture" i],[title*="Picture-in-picture" i],[data-icon*="picture-in-picture"],[data-icon="video-pip"],[aria-label^="Play video" i],[aria-label*="video message" i],[aria-label*="video note" i],[aria-label*="پیام ویدیویی"]';
   const payload =
-    '[data-testid=msg-container],[data-pre-plain-text],.message-in .selectable-text,.message-out .selectable-text,[data-testid=conversation-text]';
+    '[data-testid=msg-container],[data-pre-plain-text],.message-in .selectable-text,.message-out .selectable-text,[data-testid=conversation-text],audio,video,a[download],[data-testid*=document-thumb],[data-testid=media-state-download],' +
+    voiceNote +
+    ',' +
+    videoNote;
   const messageRows = (p) =>
     all('[data-id]', p).filter(
       (e) =>
@@ -367,12 +412,61 @@
       await guard(token);
     }
   }
+  function selectedRow() {
+    return (
+      pane() &&
+      rows().find(
+        (r) =>
+          r.marker.getAttribute('aria-selected') === 'true' ||
+          r.el.getAttribute('aria-selected') === 'true',
+      )
+    );
+  }
+  async function selected() {
+    await check();
+    const name = title(),
+      row = selectedRow();
+    if (!name || !panel() || (row && row.name !== name))
+      throw Error('Open a chat in WhatsApp Web first.');
+    return {
+      name,
+      openChat: true,
+      group: !!row?.group,
+      index: row?.index,
+      duplicate: !!row && rows().some((r) => r.name === name && r.index !== row.index),
+      announcement: !!row?.announcement || isAnnouncement($('#main header'), name),
+    };
+  }
   async function open(t) {
     const token = ++turn;
     await check(token);
-    const currentTitle = title();
     current = null;
     blobs.clear();
+    const row = t.openChat ? await selected() : await selectRow(t, token);
+    if (t.openChat && !same(row, t)) throw Error('Chat changed. Try again.');
+    if (t.skipAnnouncements && row.announcement) return { announcement: true };
+    await check(token);
+    current = { ...t, title: t.name };
+    await sleep(360);
+    await guard(token);
+    if (t.skipAnnouncements && isAnnouncement($('#main header'), title()))
+      return { announcement: true };
+    await latest(token);
+    if (t.skipAnnouncements && isAnnouncement($('#main header'), title()))
+      return { announcement: true };
+    const active = rows().find((r) => same(r, t));
+    return {
+      previewKey: active ? await previewKey(sidebarPreview(active.el, active)) : '',
+      group:
+        row.group ||
+        row.announcement ||
+        isAnnouncement($('#main header'), title()) ||
+        hasGroup($('#main header')) ||
+        !!$('[data-testid=group-chat-profile-picture]', panel()),
+    };
+  }
+  async function selectRow(t, token) {
+    const currentTitle = title();
     if (t.area !== area) throw Error('Chat list changed.');
     const p = pane();
     if (!p?.clientHeight) throw Error('Widen WhatsApp Web to show the chat list.');
@@ -430,23 +524,7 @@
       );
       if (ready === 'announcement') return { announcement: true };
     }
-    await check(token);
-    current = { ...t, title: t.name };
-    await sleep(360);
-    await guard(token);
-    if (t.skipAnnouncements && isAnnouncement($('#main header'), title()))
-      return { announcement: true };
-    await latest(token);
-    if (t.skipAnnouncements && isAnnouncement($('#main header'), title()))
-      return { announcement: true };
-    return {
-      group:
-        row.group ||
-        row.announcement ||
-        isAnnouncement($('#main header'), title()) ||
-        hasGroup($('#main header')) ||
-        !!$('[data-testid=group-chat-profile-picture]', panel()),
-    };
+    return row;
   }
 
   function bottomControl() {
@@ -588,42 +666,104 @@
 
   const dayLabels =
     /^(?:today|yesterday|امروز|دیروز|اليوم|أمس|sunday|monday|tuesday|wednesday|thursday|friday|saturday|[\d۰-۹٠-٩]{1,4}[./-][\d۰-۹٠-٩]{1,2}[./-][\d۰-۹٠-٩]{1,4})$/i;
+  const localBlob = (url) => url?.startsWith('blob:' + location.origin + '/');
+  const downloadLabel =
+    /^(?:download|دانلود|بارگیری|تنزيل|تحميل|descargar|télécharger|herunterladen|baixar)(?:$|[\s:])/i;
+  const downloadIcons =
+    '[data-testid="media-state-download"],[data-testid="download"],[data-icon="download"],[data-icon="download-alt"],[data-icon="ic-download"],[data-icon="ic-download-alt"],[data-icon="ptt-download"],[data-icon="video-download"],[data-icon="audio-download"],[data-icon="document-download"],[data-testid="document-download"]';
+  const viewOnce =
+    '[data-testid*=view-once],[data-icon*=view-once],[data-icon*=viewonce],[data-testid*=viewonce],[aria-label^="View once" i],[title^="View once" i],[data-testid*=view_once],[data-icon*=ptt-once],[aria-label*="فقط یک بار"],[aria-label*="یک‌بار مشاهده"]';
+  const downloadName = (el) =>
+    tidy(el?.getAttribute('aria-label') || el?.getAttribute('title') || text(el));
+  function downloadControl(d) {
+    return all(downloadIcons + ',button,[role=button]', d).find((el) => {
+      if (
+        !visible(el) ||
+        el.closest(
+          ignore +
+            ',a,[disabled],[aria-disabled=true],[contenteditable=true],[data-testid*=quick-reply],[data-testid*=cta-button],[data-testid*=interactive-message]',
+        )
+      )
+        return false;
+      if (el.matches(downloadIcons)) return true;
+      const label = tidy(el.getAttribute('aria-label') || el.getAttribute('title'));
+      // A chat message or a business reply button can also contain "Download".
+      return downloadLabel.test(label) && !el.querySelector('a,[data-pre-plain-text]');
+    });
+  }
+  const fileExtension = /\.[a-z0-9]{1,12}$/i;
+  function documentName(row, doc, link, control) {
+    if (link?.download) return tidy(link.download);
+    // WhatsApp can render only an icon as the document marker. The filename
+    // and the View "name.pdf" description live on the containing button.
+    const label = downloadName(control)
+      .replace(downloadLabel, '')
+      .trim()
+      .replace(/^["“]|["”]$/g, '');
+    if (doc) {
+      const button = doc.closest('button,[role=button]') || doc;
+      const candidates = [button, doc, ...all('[title],[aria-label],[aria-description]', row)].filter(
+        (el) => !el.closest(ignore + ',a,.selectable-text'),
+      );
+      for (const el of candidates) {
+        for (const attr of ['title', 'aria-description', 'aria-label']) {
+          const desc = tidy(el.getAttribute(attr));
+          const quoted = desc.match(/["“«](.+\.[a-z0-9]{1,12})["”»]$/i);
+          if (quoted) return tidy(quoted[1]);
+        }
+      }
+      for (const el of [doc, ...all('span[title],span[dir],span,bdi', button), button]) {
+        if (el.closest(ignore)) continue;
+        const title = tidy(el.getAttribute('title'));
+        if (fileExtension.test(title)) return title;
+        const line = text(el)
+          .split('\n')
+          .find((part) => fileExtension.test(tidy(part)));
+        if (line) return tidy(line);
+      }
+    }
+    return fileExtension.test(label) ? label : '';
+  }
   function media(d, id) {
     const has = (s) => match(s, d);
-    if (has('[data-testid*=view-once],[data-icon*=view-once],[data-icon*=viewonce]'))
-      return { kind: 'view once' };
-    const doc = has('[data-testid=document-thumb],[data-testid=document-thumb-details]');
-    const voice = has('[data-testid*=ptt],[data-testid*=voice-note]');
-    const video = has(
-      'video,[data-testid*=video-thumb],[data-testid*=video-play],[data-icon=video-play]',
+    if (all(viewOnce, d).some((e) => !e.closest(outsideMedia))) return { kind: 'view once' };
+    const doc = has(
+      '[data-testid*=document-thumb],[data-testid=document-message],[data-icon=document],[data-testid*=document-title],button[title^="View " i][title*="."],[role=button][title^="View " i][title*="."]',
     );
-    const audio = has('audio,[data-testid*=audio]');
+    const voice = has(voiceNote);
+    const round = has(videoNote);
+    const source = (selector) => all(selector, d).find((e) => !e.closest(outsideMedia));
+    const video = has(
+      '[data-testid*=video-thumb],[data-testid*=video-play],[data-icon*=video-play],[data-testid=video-message]',
+    );
+    const audio = source('audio') || has('[data-testid*=audio],[data-icon*=audio]');
     const sticker = has('[data-testid*=sticker]');
     const photo = has('[data-testid=image-thumb],[data-testid=media-url-provider]');
-    const link = has('a[download]');
-    const kind = voice
-      ? 'voice'
-      : video
+    const link = source('a[download]');
+    const control = downloadControl(d);
+    const kind =
+      round || video || source('video')
         ? 'video'
-        : audio
-          ? 'audio'
-          : doc || link
-            ? 'document'
-            : sticker
-              ? 'sticker'
-              : photo
-                ? 'photo'
-                : has('[data-testid*=media-state-download]')
-                  ? 'file'
-                  : '';
+        : voice
+          ? 'voice'
+          : audio
+            ? 'audio'
+            : doc || link
+              ? 'document'
+              : sticker
+                ? 'sticker'
+                : photo
+                  ? 'photo'
+                  : control
+                    ? 'file'
+                    : '';
     if (!kind) return {};
-    const name = tidy(
-      link?.download || (doc && ($('span[title]', doc)?.title || text(doc).split('\n')[0])),
-    );
+    const name = documentName(d, doc, link, control);
     const candidates = all('audio,video,a[download],img', d)
       .filter(
         (e) =>
-          !e.closest(ignore) &&
+          !e.closest(e.tagName === 'IMG' ? ignore : outsideMedia) &&
+          (e.tagName !== 'AUDIO' || kind === 'audio' || kind === 'voice') &&
           (e.tagName !== 'IMG' ||
             ((kind === 'photo' || kind === 'sticker') &&
               e.naturalWidth > 40 &&
@@ -631,12 +771,235 @@
       )
       .sort((a, b) => (b.naturalWidth || 100000) - (a.naturalWidth || 100000));
     for (const e of candidates) {
-      const url = e.href || e.currentSrc || e.src || $('source', e)?.src;
-      if (!url?.startsWith('blob:' + location.origin + '/')) continue;
+      const url = [e.href, e.currentSrc, e.src, $('source', e)?.src].find(localBlob);
+      if (!url) continue;
       blobs.set(id, { url });
-      return { kind, name, available: true, preview: e.tagName === 'IMG' };
+      const preview = e.tagName === 'IMG';
+      return { kind, name, available: true, preview, downloadable: preview && !!control };
     }
-    return { kind, name };
+    return {
+      kind,
+      name,
+      downloadable: !!control || ['voice', 'audio', 'video', 'document'].includes(kind),
+    };
+  }
+
+  // Only use Download on the requested message. Never play a voice note or video,
+  // follow a link, or open a view-once item to try to obtain its contents.
+  const messageById = (id) => messageRows(panel()).find((row) => row.dataset.id === id);
+  const menuItems = () =>
+    all(
+      '[role=menuitem],[data-testid=mi-download],[role=menu] [role=button],[data-animate-dropdown] [role=button],[data-animate-dropdown] button,[data-animate-dropdown] li,[data-testid=dropdown] [role=button],[data-animate-dropdown-item]',
+    ).filter(visible);
+  const mediaTarget = (row) =>
+    match(voiceNote + ',' + videoNote, row) || match('[data-testid=msg-container]', row) || row;
+  const messageMenu =
+    '[aria-label^="Context menu for message" i],[aria-label="Message options" i],[aria-label="گزینه‌های پیام"],[data-testid=msg-dropdown],[data-testid=message-dropdown],[data-icon=down-context],[data-icon$=chevron-down-context],[data-icon=ic-chevron-down],[data-icon=down]';
+  function menuToggle(row) {
+    return all(messageMenu, row).find(
+      (el) =>
+        visible(el) &&
+        !el.closest(
+          ignore +
+            ',a,.selectable-text,[contenteditable=true],[data-testid*=interactive-message],[aria-expanded=true],[disabled],[aria-disabled=true]',
+        ),
+    );
+  }
+  async function menuDownload(row, token) {
+    const id = row.dataset.id;
+    const box = mediaTarget(row);
+    for (const type of ['pointerover', 'mouseover', 'mousemove']) {
+      const EventClass = type === 'pointerover' ? PointerEvent : MouseEvent;
+      box.dispatchEvent(new EventClass(type, { bubbles: true, view: window, pointerType: 'mouse' }));
+    }
+    await sleep(150);
+    await guard(token);
+    // On narrow layouts the menu button can be clipped or absent. The same
+    // menu opens on a contextmenu event on the message, without pressing Play.
+    for (const useContext of [false, true]) {
+      const live = messageById(id);
+      if (!live || live.querySelector(viewOnce)) return null;
+      const toggle = menuToggle(live);
+      const existing = new Set(menuItems());
+      if (useContext) {
+        const target = mediaTarget(live);
+        if (target.closest('a,[contenteditable=true],[data-testid*=interactive-message]')) return null;
+        const bounds = target.getBoundingClientRect();
+        target.dispatchEvent(
+          new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            view: window,
+            button: 2,
+            buttons: 2,
+            clientX: Math.min(innerWidth - 1, Math.max(1, bounds.left + bounds.width / 2)),
+            clientY: Math.min(innerHeight - 1, Math.max(1, bounds.top + bounds.height / 2)),
+          }),
+        );
+      } else if (toggle) press(toggle);
+      else continue;
+      let opened = [];
+      for (let i = 0; i < 8; i++) {
+        await sleep(90);
+        await guard(token);
+        if (!messageById(id)) return null;
+        opened = menuItems().filter((item) => !existing.has(item));
+        const action = opened.find(
+          (el) =>
+            !opened.some((item) => item !== el && el.contains(item)) &&
+            !el.closest('a,[aria-disabled=true],[disabled]') &&
+            !el.querySelector('a') &&
+            (el.dataset.testid === 'mi-download' ||
+              downloadLabel.test(downloadName(el)) ||
+              !!el.querySelector(downloadIcons)),
+        );
+        if (action) return action;
+        if (i >= 3 && !opened.length && !toggle) break;
+      }
+      if (opened.length) {
+        if (!useContext && visible(toggle)) press(toggle);
+        else
+          opened[0].dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'Escape',
+              code: 'Escape',
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        return null;
+      }
+    }
+    return null;
+  }
+  // Media links created outside the message have generated filenames. Don't
+  // associate unrelated downloads (including another message's link) by type alone.
+  function matchesFile(info, name) {
+    if (info.name && name === info.name) return true;
+    if (info.kind === 'video')
+      return /^(?:WhatsApp[ _-](?:Video|PTV)|(?:PTV|VID)[-_]\d).*?\.(?:mp4|webm|mov|3gp|m4v)$/i.test(
+        name,
+      );
+    if (info.kind === 'voice' || info.kind === 'audio')
+      return /^(?:WhatsApp[ _-](?:Audio|PTT|Voice)|(?:PTT|AUD)[-_]\d).*?\.(?:ogg|opus|oga|mp3|m4a|mp4|wav|aac|flac|webm)$/i.test(
+        name,
+      );
+    return false;
+  }
+
+  async function readBlob(url) {
+    if (!localBlob(url)) return null;
+    transfer = new AbortController();
+    const res = await fetch(url, { credentials: 'omit', redirect: 'error', signal: transfer.signal });
+    return res.ok ? res.blob() : null;
+  }
+  async function download({ id, retry = false, menuOnly = false }) {
+    const token = turn;
+    await guard(token);
+    const row = messageById(id);
+    if (!row || row.querySelector(viewOnce)) return { issue: 'row' };
+    const info = media(row, id);
+    const player = ['voice', 'audio', 'video'].includes(info.kind);
+    if (!retry && !info.downloadable) return info.available ? { ...info, fromPlayer: player } : null;
+    const unusable = retry && blobs.get(id)?.url;
+    const direct = !menuOnly && downloadControl(row);
+    const action = direct || (await menuDownload(row, token));
+    await guard(token);
+    const target = () => {
+      const live = messageById(id);
+      return live && !live.querySelector(viewOnce) ? live : null;
+    };
+    if (!target()) return { issue: 'row' };
+    if (!action || !visible(action)) return { issue: 'menu' };
+    let captured,
+      filename,
+      triedMenu = !direct;
+    function capture(event, a, url, name) {
+      if (
+        captured ||
+        !localBlob(url) ||
+        token !== turn ||
+        stopped ||
+        title() !== current?.title ||
+        a?.closest(outsideMedia)
+      )
+        return;
+      const live = target();
+      const owner = a?.closest('[data-id]');
+      if (!live || (owner ? owner !== live : !matchesFile(info, name))) return;
+      filename = name;
+      // Start reading synchronously. The page can revoke the URL as soon as click() returns.
+      captured = readBlob(url).catch(() => null);
+      event.preventDefault();
+    }
+    function onDownload(event) {
+      const a = event.target.closest?.('a[download]');
+      if (!event.isTrusted && a) capture(event, a, a.href, tidy(a.download));
+    }
+    // A detached anchor's click never bubbles to document. Chrome still emits
+    // a navigation event for the download before it releases the blob.
+    function onNavigate(event) {
+      if (event.userInitiated || event.downloadRequest == null || event.defaultPrevented) return;
+      capture(event, event.sourceElement, event.destination.url, tidy(event.downloadRequest));
+    }
+    document.addEventListener('click', onDownload, true);
+    window.navigation?.addEventListener('navigate', onNavigate);
+    try {
+      press(action);
+      for (let i = 0; i < 160; i++) {
+        await guard(token);
+        if (captured) {
+          const blob = await captured;
+          await guard(token);
+          if (blob?.size) {
+            blobs.set(id, { blob });
+            return { kind: info.kind, name: filename || info.name, available: true, preview: false };
+          }
+          return { issue: 'read' };
+        }
+        const live = target();
+        if (!live) return { issue: 'row' };
+        const ready = media(live, id);
+        if (ready.available && !ready.preview && blobs.get(id)?.url !== unusable)
+          return {
+            ...ready,
+            name: ready.name || info.name,
+            fromPlayer: !triedMenu && player,
+          };
+        // Some downloads first load a player. Use its message menu once, never Play.
+        if (!triedMenu && i >= 3 && !downloadControl(live) && player) {
+          triedMenu = true;
+          const item = await menuDownload(live, token);
+          await guard(token);
+          if (item && !captured && visible(item) && target()) press(item);
+        }
+        if (
+          i >= 28 &&
+          !live.querySelector(
+            '[role=progressbar],[data-testid*=progress],[data-icon*=cancel],[data-testid*=downloading]',
+          )
+        )
+          break;
+        await sleep(i < 10 ? 120 : 275);
+      }
+      return { issue: 'timeout' };
+    } finally {
+      document.removeEventListener('click', onDownload, true);
+      window.navigation?.removeEventListener('navigate', onNavigate);
+    }
+  }
+  function callEntry(d) {
+    const button = all('button,[role=button]', d).find(
+      (el) =>
+        !el.closest(ignore + ',a,.selectable-text') &&
+        /^(?:(?:missed |incoming |outgoing )?(?:video|voice) call|تماس (?:صوتی|تصویری))(?:\s|$)/i.test(
+          text(el),
+        ),
+    );
+    if (!button) return null;
+    const label = text(button).replace(/\s+/g, ' ');
+    const time = label.match(/(?:^|\s)([\d۰-۹٠-٩]{1,2}:[\d۰-۹٠-٩]{2}(?:\s?[ap]m)?)$/i);
+    return { body: time ? label.slice(0, time.index) : label, time: time?.[1] || '' };
   }
   function rowData(d, day) {
     const id = d.getAttribute('data-id');
@@ -669,18 +1032,19 @@
       text(match('[data-testid=msg-meta]', d)).match(
         /[\d۰-۹٠-٩]{1,2}:[\d۰-۹٠-٩]{2}(?:\s?[ap]m)?/i,
       )?.[0] || '';
-    const file = media(d, id);
+    const call = !content && callEntry(d);
+    const file = call ? {} : media(d, id);
     return {
       id,
       stamp,
       day,
-      time,
+      time: time || call?.time || '',
       mine,
       sender,
-      body: content,
+      body: content || call?.body || '',
       ...file,
       cut: !!match('[data-testid=read-more],[data-testid=read-more-button]', d),
-      unknown: !file.kind && !content,
+      unknown: !file.kind && !content && !call,
       group: !!author && !mine,
     };
   }
@@ -768,14 +1132,8 @@
     if (!source || !Number.isSafeInteger(offset) || offset < 0) return null;
     try {
       if (!source.blob) {
-        transfer = new AbortController();
-        const res = await fetch(source.url, {
-          credentials: 'omit',
-          redirect: 'error',
-          signal: transfer.signal,
-        });
-        if (!res.ok) return null;
-        source.blob = await res.blob();
+        source.blob = await readBlob(source.url);
+        if (!source.blob) return null;
       }
       const { blob } = source;
       if (!blob.size || offset >= blob.size) return null;
@@ -794,8 +1152,10 @@
   }
   const methods = {
     list,
+    selected,
     open,
     page,
+    download,
     chunk,
     profile,
     cancel() {

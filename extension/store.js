@@ -83,13 +83,21 @@
       'video/webm': 'webm',
       'video/quicktime': 'mov',
       'audio/mpeg': 'mp3',
+      'audio/mp3': 'mp3',
+      'audio/aac': 'aac',
+      'audio/flac': 'flac',
+      'audio/x-m4a': 'm4a',
+      'video/3gpp': '3gp',
+      'video/x-matroska': 'mkv',
+      'application/zip': 'zip',
+      'text/plain': 'txt',
       'audio/wav': 'wav',
       'audio/mp4': 'm4a',
       'audio/ogg': 'ogg',
       'audio/webm': 'webm',
       'audio/opus': 'opus',
       'application/pdf': 'pdf',
-    })[mime.split(';')[0]] || 'bin';
+    })[mime.split(';')[0].trim().toLowerCase()] || 'bin';
   class Store {
     constructor(root) {
       this.root = root;
@@ -288,5 +296,5 @@
       this.options = opts;
     }
   }
-  Object.assign(A, { remember, Store });
+  Object.assign(A, { remember, Store, storeIO: { read, write, sub, json } });
 })();

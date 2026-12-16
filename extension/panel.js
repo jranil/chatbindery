@@ -132,8 +132,10 @@
     $('#report').className = issue ? 'attention' : '';
     $('#last').textContent = [
       r.stopped && 'Stopped',
-      r.saved + ' saved',
-      count(r.added, 'new message'),
+      (r.saved || !r.unchanged) && r.saved + ' saved',
+      r.unchanged && r.unchanged + ' unchanged',
+      (r.added || !r.unchanged) && count(r.added, 'new message'),
+      r.downloaded && count(r.downloaded, 'file'),
       r.failed && r.failed + ' failed',
       skipped && skipped + ' skipped',
       issue && !r.failed && !r.stopped && 'Review',
@@ -156,7 +158,11 @@
     for (const c of phone) add('Older history on phone', c.name);
     for (const c of r.results)
       if (c.warnings) add('Missing or incomplete messages', c.name + ' (' + c.warnings + ')');
-    const lines = [A.displayDate(A.localTime(r.ended)), r.listed + ' listed', r.skipped + ' excluded'];
+    const lines = [
+      A.displayDate(A.localTime(r.ended)),
+      r.listed + ' listed',
+      r.skipped && r.skipped + ' excluded',
+    ];
     $('#details').innerHTML =
       '<div>' +
       e(lines.filter(Boolean).join(' · ')) +
@@ -214,19 +220,61 @@
     render();
   }
   const filters = () => ({ tab, thread, query: $('#query').value, order: $('#sort').value });
+  async function saveObsidian() {
+    dialog.close();
+    await locked(async () => {
+      controller = new AbortController();
+      const { signal } = controller;
+      $('#stop').hidden = $('#stop').disabled = false;
+      await access(handle);
+      await store.load(signal);
+      const result = await A.exportObsidian(store, progress, signal);
+      const summary = [
+        count(result.chats, 'chat'),
+        count(result.files, 'file'),
+        result.missing && result.missing + ' unavailable',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      modal(
+        'Obsidian folder',
+        `<p>${e(store.root.name)}/Obsidian</p>
+        <small>${e(summary)}</small><p>Open the folder as a vault or copy it into your vault. Start with <b>ChatBindery.md</b>.</p>
+        ${result.protected.length ? '<p>Edited notes kept. Rename them to export fresh copies.</p><small>' + result.protected.map(e).join('<br>') + '</small>' : ''}`,
+      );
+    });
+  }
   function exportDialog() {
     const state = filters();
     const scoped = !!thread || !!state.query || !['all', 'contacts'].includes(tab);
     const contactView = !thread && tab === 'contacts';
     modal(
-      'Export CSV',
-      `<label>Include<select id="scope">
+      'Export',
+      `<label>Format<select id="format"><option value="csv">CSV</option><option value="obsidian">Obsidian folder</option></select></label>
+      <label id="scopeLabel">Include<select id="scope">
       ${scoped ? '<option value="view">' + (thread && !state.query ? 'This chat' : contactView ? 'Matching contacts' : 'Matching messages') + '</option>' : ''}
       <option value="messages">All messages</option><option value="contacts" ${contactView && !scoped ? 'selected' : ''}>All contacts</option><option value="phones">Contacts with phone numbers</option>
     </select></label><small id="estimate"></small><button id="download" class="primary">Download CSV</button>`,
     );
     let rows, kind;
     const refresh = () => {
+      const obsidian = $('#format').value === 'obsidian';
+      $('#scopeLabel').hidden = obsidian;
+      $('#download').textContent = obsidian ? 'Export Obsidian folder' : 'Download CSV';
+      if (obsidian) {
+        const s = A.aggregate(store.chats);
+        $('#estimate').textContent =
+          count(s.chats, 'chat') +
+          ' · ' +
+          count(s.files, 'file') +
+          ' · ' +
+          A.bytes(s.bytes) +
+          '. Copies all chats and files to ' +
+          store.root.name +
+          '/Obsidian. Keeps edited notes.';
+        $('#download').disabled = !s.chats;
+        return;
+      }
       const scope = $('#scope').value;
       kind =
         scope === 'phones'
@@ -254,9 +302,10 @@
           : 'File paths included');
       $('#download').disabled = !rows.length;
     };
-    $('#scope').onchange = refresh;
+    $('#format').onchange = $('#scope').onchange = refresh;
     refresh();
     $('#download').onclick = () => {
+      if ($('#format').value === 'obsidian') return saveObsidian();
       const link = document.createElement('a');
       const url = URL.createObjectURL(A.csvFile(rows, kind));
       link.href = url;
@@ -383,7 +432,9 @@
       f = c.messages[i].files[j];
     const blob = await store.binary(c, f);
     objectUrl = URL.createObjectURL(blob);
-    const kind = A.kind(f.path, blob.type);
+    const kind = ['voice', 'audio', 'video'].includes(f.kind)
+      ? f.kind
+      : A.kind(f.path, f.mime || blob.type);
     const html =
       kind === 'photo'
         ? '<img class="preview" alt="" src="' + objectUrl + '">'
@@ -431,7 +482,7 @@
       return false;
     }
   }
-  async function start(rescan, opts, choosing = false) {
+  async function start(rescan, opts, scope = null) {
     if (busy || !(await webAccess())) return;
     if (dialog.open) dialog.close();
     await locked(async () => {
@@ -459,16 +510,18 @@
         },
         canSkip,
       );
-      if (choosing) {
+      if (scope === 'pick' || scope === 'defaults') {
         const rows = await job.choices();
-        if (!signal.aborted) select(rows);
+        if (!signal.aborted) select(rows, scope === 'defaults');
       } else {
-        await job.run(rescan);
+        await job.run(rescan, scope);
         $('#report').open = false;
       }
     });
   }
   $('#backup').onclick = () => start(false);
+  $('#current').onclick = () => start(false, null, 'current');
+  $('#pickChats').onclick = () => start(false, null, 'pick');
   $('#skip').onclick = () => {
     job?.skip();
     canSkip(false);
@@ -498,8 +551,8 @@
     const opt = store.options;
     modal(
       'Backup options',
-      `<button class="bordered" id="select">Choose chats${opt.exclude.length ? ' · ' + opt.exclude.length + ' excluded' : ''}</button>
-      <label class="check"><input id="files" type="checkbox" ${opt.files ? 'checked' : ''}>Save available files</label>
+      `<button class="bordered" id="select">Default chats${opt.exclude.length ? ' · ' + opt.exclude.length + ' excluded' : ''}</button>
+      <label class="check"><input id="files" type="checkbox" ${opt.files ? 'checked' : ''}>Download media and files</label>
       <label class="check"><input id="announcements" type="checkbox" ${opt.skipAnnouncements !== false ? 'checked' : ''}>Skip announcement groups</label>
       <label class="check"><input id="phones" type="checkbox" ${opt.profilePhones ? 'checked' : ''}>Read phone numbers from Contact info</label>
       ${orderSelect(opt.order)}
@@ -530,19 +583,29 @@
         await store.rebuild();
       });
     };
-    $('#select').onclick = () => start(false, prefs(), true);
+    $('#select').onclick = () => start(false, prefs(), 'defaults');
   };
-  function select(items) {
+  function select(items, defaults) {
     const rows = items.filter((t) => !t.announcement || store.options.skipAnnouncements === false);
     const omitted = items.length - rows.length;
-    const skip = new Set(store.options.exclude);
+    const skip = new Set(defaults ? store.options.exclude : rows.map(A.choice));
     modal(
-      'Choose chats',
-      `<input id="filter" type="search" placeholder="Filter names"><div class="bar"><button class="link" id="all">Select all</button><button class="link" id="none">Deselect all</button><button class="link" id="fresh">Unsaved only</button></div><div id="picks"></div><small>${omitted ? count(omitted, 'announcement group') + ' skipped. ' : ''}Exclusions apply to future updates. Saved history stays in the folder.</small><button class="primary" id="saveChoices">Save</button>`,
+      defaults ? 'Default chats' : 'Choose chats',
+      `<input id="filter" type="search" placeholder="Filter names">
+      <div class="bar"><button class="link" id="all">Select all</button><button class="link" id="none">Deselect all</button><button class="link" id="fresh">Unsaved only</button></div>
+      <div id="picks"></div>
+      ${defaults ? '' : '<label class="check"><input type="checkbox" id="older">Rescan older messages and files</label>'}
+      <small>${omitted ? count(omitted, 'announcement group') + ' skipped. ' : ''}${defaults ? 'Exclusions apply to future updates. Saved history stays in the folder.' : 'For this backup only.'}</small>
+      <button class="primary" id="saveChoices"></button>`,
     );
-    const updateCount = () =>
-      ($('#saveChoices').textContent =
-        'Save selection · ' + rows.filter((t) => !skip.has(A.choice(t))).length + ' / ' + rows.length);
+    const selected = () => rows.filter((t) => !skip.has(A.choice(t)));
+    function updateCount() {
+      const n = selected().length;
+      $('#saveChoices').textContent = defaults
+        ? 'Save selection · ' + n + ' / ' + rows.length
+        : 'Back up ' + count(n, 'chat');
+      $('#saveChoices').disabled = !defaults && !n;
+    }
     function paintChoices() {
       const q = A.fold($('#filter').value);
       $('#picks').innerHTML = rows
@@ -578,6 +641,7 @@
       paintChoices();
     };
     $('#saveChoices').onclick = () => {
+      if (!defaults) return start($('#older').checked, null, selected());
       dialog.close();
       write(() => store.saveOptions({ ...store.options, exclude: [...skip] }));
     };

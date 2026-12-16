@@ -1,10 +1,11 @@
 {
   "name": "chatbindery",
+  "version": "0.2.0",
   "private": true,
   "license": "GPL-3.0-only",
   "repository": "github:jranil/chatbindery",
   "homepage": "https://github.com/jranil/chatbindery",
-  "description": "Chrome extension for local WhatsApp backups, offline search and CSV export",
+  "description": "Local WhatsApp Web backups for Chrome with offline search, HTML, JSON, CSV and Obsidian export",
   "engines": {
     "node": ">=22.6"
   },

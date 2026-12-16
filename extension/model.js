@@ -63,7 +63,7 @@
           } catch {}
         }
       }
-      const { available, group, preview, ...row } = m;
+      const { available, downloadable, group, preview, ...row } = m;
       return { ...row, at: at || [m.day, m.time].filter(Boolean).join(' ') };
     });
   }
@@ -80,12 +80,22 @@
       at: m.at || before.at,
       sender: m.sender || before.sender,
     };
+    if (before.name && !m.name) out.name = before.name;
     if (keepBody) out.cut = before.cut;
     if (before.body && out.body && before.body !== out.body)
       out.previous = unique([...(before.previous || []), before.body]);
     if (before.files?.length || m.files?.length) {
       const files = new Map([...(before.files || []), ...(m.files || [])].map((f) => [f.path, f]));
       out.files = [...files.values()];
+      if (m.files?.some((f) => !f.missing && !f.preview)) {
+        delete out.fileIssue;
+        if (
+          before.files?.length === 1 &&
+          before.files[0].missing &&
+          ['voice', 'audio', 'video'].includes(m.kind)
+        )
+          out.files = out.files.filter((f) => !f.missing);
+      }
     }
     if (out.files?.length || out.body || out.kind) out.unknown = false;
     return out;
@@ -159,8 +169,14 @@
     if (m.files?.some((f) => f.missing)) return 'File missing';
     if (m.unknown && !m.kind && !m.body && !m.files?.length) return 'Unsupported message';
     if (m.cut) return 'Shortened text';
-    if (m.kind && !m.files?.length)
-      return m.kind === 'view once' ? 'View once · skipped' : 'File unavailable';
+    if (m.kind && !m.files?.length) {
+      if (m.kind === 'view once') return 'View once · skipped';
+      if (m.fileIssue === 'control' || m.fileIssue === 'menu') return 'Download option missing';
+      if (m.fileIssue === 'timeout') return 'Download timed out';
+      if (m.fileIssue === 'row') return 'Message no longer visible';
+      if (m.fileIssue === 'read') return 'Could not read file';
+      return 'File unavailable';
+    }
     if (m.files?.length && m.files.every((f) => f.preview)) return 'Web image';
     return '';
   }

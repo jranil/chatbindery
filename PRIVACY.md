@@ -1,25 +1,27 @@
 # ChatBindery privacy policy
 
-Effective 2026-12-16 · ChatBindery is an independent, free extension for local chat backups.
+Effective 2026-12-16
 
-## What the extension reads
+## What ChatBindery reads
 
-When you choose chats or start a web backup, the extension requests access to web.whatsapp.com. It reads the active tab’s address to check the site and reads the displayed chat list. A backup opens conversations and reads accessible message text, edits, dates, chat and group names, sender labels, visible phone numbers, message identifiers, file details and available attachments. By default, backup opens Contact info for direct chats with no saved number. It stores the number if displayed. You can disable this in Backup options. Opening chats can send read receipts through WhatsApp.
+Web backup requests access to web.whatsapp.com. ChatBindery checks the active tab and reads visible chat names, messages, edits, senders, dates, message IDs, file details and available attachments. It saves a fingerprint of each dated chat preview to help skip unchanged chats.
 
-You can also import chat exports and files you select without giving site access. ChatBindery does not read passwords, cookies, sign-in codes or your phone’s address book.
+Opening chats can send read receipts. When enabled, Contact info lookup reads displayed phone numbers in direct chats. File backup uses WhatsApp’s Download controls. Chrome may also save a copy in Downloads. Both options can be disabled.
 
-## Where it goes
+Local imports read the files you select. Import, search and export work without WhatsApp access. ChatBindery does not read passwords, sign-in codes, cookies or your phone’s address book.
 
-ChatBindery uses this information to save and update your local archive, index it for offline search, show backup results and export CSV files. It writes unencrypted data, preferences and a run report inside your chosen folder. Your browser remembers the folder handle locally. CSV downloads go to the location set in your browser.
+## Where data goes
 
-The developer receives no archive data. ChatBindery has no analytics, advertising or upload service. It does not sell, transfer or share user data with third parties. WhatsApp Web connects to its own service as usual. Other people or sync software with access to the files can read them. Use a private folder outside cloud sync.
+ChatBindery writes unencrypted HTML, JSON, files, preferences and run reports to your chosen folder. Chrome remembers its folder handle. CSV exports go to your browser’s download location. Obsidian export writes Markdown and copies of available attachments inside the archive.
 
-## Retention and removal
+The developer receives no chat data. ChatBindery has no analytics, advertising or upload service. It does not sell or share data with third parties. WhatsApp Web connects to its own service. Other users and sync tools with folder access can read or copy your files.
 
-Clearing WhatsApp or removing this extension leaves saved files intact. You control retention. Delete the archive, copies and downloaded CSV files to remove them. Revoke site access in Chrome’s extension settings. Removing the extension clears its locally remembered folder handle.
+## Removal
+
+Removing the extension clears the saved folder handle. Removing the extension or clearing WhatsApp leaves your archive intact. Delete the local archive, downloads and vault copies to remove the saved data. Revoke site access in Chrome’s extension settings.
 
 ## Limited use
 
 ChatBindery’s use of information received from Chrome APIs complies with the Chrome Web Store User Data Policy, including the Limited Use requirements.
 
-For privacy questions, use the developer contact on the Chrome Web Store listing or the repository’s private reporting channel. Do not include messages, names, attachments or run reports.
+For privacy questions, use the repository’s private reporting channel. Do not send chats, names, files or run reports.

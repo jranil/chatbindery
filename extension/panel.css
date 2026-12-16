@@ -166,8 +166,22 @@ small,
 #refresh {
   padding: 5px;
 }
+.quick {
+  justify-content: space-between;
+  margin-top: 4px;
+}
+.quick .link {
+  padding-inline: 0;
+}
+#form .bar:has(#all) {
+  flex-wrap: wrap;
+  gap: 0 8px;
+}
+#picks label:has(input:checked) {
+  background: #f1f7f5;
+}
 .hint {
-  margin: 8px 0 0;
+  margin: 4px 0 0;
 }
 #alert,
 #problem {

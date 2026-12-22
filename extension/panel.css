@@ -243,6 +243,31 @@ summary {
   color: var(--ink);
   font-weight: 640;
 }
+#counts {
+  display: contents;
+}
+#health {
+  padding: 1px 0;
+}
+#backup.secondary {
+  width: auto;
+  white-space: nowrap;
+  padding-inline: 5px;
+}
+.health-grid {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  margin: 0;
+  gap: 4px;
+}
+.health-grid dd {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+#form details small {
+  display: block;
+  margin-top: 7px;
+}
 input:not([type='checkbox']),
 select,
 .search {

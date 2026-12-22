@@ -13,7 +13,7 @@ A free Chrome extension that saves WhatsApp chats, groups and attachments to a l
 3. Choose **Load unpacked** and select the folder containing `manifest.json`. For a Git checkout, select [extension/](extension/).
 4. Open ChatBindery from the toolbar and choose a private backup folder.
 
-To upgrade, close the panel, replace the extension files and click **Reload** in Chrome. Reconnect your existing backup folder. To retry missing documents in one conversation, open it in WhatsApp Web and choose **Back up open chat**.
+To upgrade, close the panel, replace the extension files and click **Reload** in Chrome. Reconnect your existing backup folder. Run **Check files → Verify files** once to check older attachments and record checksums.
 
 ## Back up
 
@@ -21,6 +21,7 @@ To upgrade, close the panel, replace the extension files and click **Reload** in
 - **Choose chats** selects chats and groups for one run.
 - **Back up all** starts from WhatsApp Web → **Chats → All**. Change the selection under **Backup options → Default chats**.
 - **Update backup** checks unread chats first. It can skip complete chats with unchanged previews. **Rescan older messages and files** checks earlier history.
+- **Resume backup** continues an interrupted run. For an open-chat backup, reopen the same chat first.
 - **Import chat export** reads a WhatsApp ZIP from your phone, including any media. This works offline.
 
 WhatsApp Web must stay visible during capture. Opening chats can send read receipts. Automated access carries account risk. See [WhatsApp’s terms](https://www.whatsapp.com/legal/terms-of-service).
@@ -43,7 +44,11 @@ Run the export again after updating your backup. Edited notes are kept. Rename t
 
 ## Before clearing WhatsApp
 
-Check **Gaps**, your oldest messages and important attachments. WhatsApp can omit history or show previews. ChatBindery cannot restore chats into WhatsApp. Clearing WhatsApp leaves your saved archive intact.
+1. Open **Check files → Verify files**. Review missing files, previews and checksum failures.
+2. With WhatsApp Web visible, choose **Retry missing files**. To replace previews with available originals, select **Try originals**.
+3. Check **Gaps**, your oldest messages and important attachments. WhatsApp can omit history. Verification only covers data already saved. ChatBindery cannot restore chats into WhatsApp.
+
+For bug reports, use **Check files → Download diagnostics**. Keep the archive and its local run reports private.
 
 Files are unencrypted. Use a private folder for each account. To move a backup, copy the whole archive. ChatBindery has no analytics, subscriptions or upload service.
 
@@ -56,7 +61,8 @@ Use Node.js 22.6+ and PowerShell 7. The extension has no runtime dependencies.
 | `npm test` | Run the Node tests. |
 | `npm run build` | Check scripts, run tests and verify `dist/ChatBindery.zip`. |
 | `npm run dev` | Serve the [synthetic test chat](http://127.0.0.1:41790/tests/folder.html?recovery) on loopback. |
-| `node tests/media.browser.cjs` | Test downloads, offline playback, repeat updates, CSV and Obsidian in Chrome. Requires Playwright. |
+| `node tests/media.browser.cjs` | Test downloads, offline playback, exports, corruption detection and repair in Chrome. Requires Playwright. |
+| `node tests/resume.browser.cjs` | Close and reopen the panel during a group backup in Chrome. Requires Playwright. |
 | `npm run store` | Render store screenshots with fictional data. |
 
 Keep real chats and backup folders outside Git. The [release checklist](store/PUBLISH.md) covers packaging and store review.

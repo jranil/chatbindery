@@ -1,4 +1,4 @@
-# ChatBindery 0.3.0
+# ChatBindery 0.3.5
 
 Save WhatsApp conversations on your computer. The archive works offline.
 
@@ -12,7 +12,7 @@ For updates, replace the extension files in the same folder. Close the panel, cl
 
 ## Back up
 
-Open WhatsApp Web and keep it visible. Switching tabs pauses the backup. **Stop** keeps completed chats. **Skip chat** moves on.
+Open WhatsApp Web and keep it visible. Switching tabs pauses the backup. **Stop** saves progress. **Skip chat** moves on.
 
 | Action | What it saves |
 | --- | --- |
@@ -27,6 +27,12 @@ The first update records a fingerprint of the dated preview. Later updates can s
 
 **Import from a phone** — Use WhatsApp’s **Export chat**. Include media if needed. Click **Import chat export** in ChatBindery and choose the ZIP or the text file and attachments together. Confirm the name, group setting and date order. Use the same name and group setting to update a phone import. Phone imports stay separate from web backups.
 
+## Resume
+
+Reopen the same archive and WhatsApp account. Select **Chats → All**, or reopen the original chat for a single-chat backup. Choose **Resume backup** or **Resume retry**. **Start new** replaces the queue and keeps the saved history.
+
+ChatBindery records completed chats in `resume.json`. During a long scan it saves progress every 10 pages or 8 downloads and when you stop. On resume it checks recent messages, then looks for the saved message IDs. If WhatsApp has moved or removed them, it scans overlapping pages again. A crash can leave work since the last checkpoint to repeat.
+
 ## Read and verify
 
 Open `ChatBindery Archive/index.html` to search offline. Each conversation has its own HTML page, `messages.json` and a `files/` folder for saved attachments. Copy the whole archive to move it.
@@ -35,7 +41,15 @@ Messages appear newest first. Dates use `YYYY-MM-DD`. Use **WhatsApp date order*
 
 **Download media and files** is on by default. ChatBindery waits for WhatsApp to fetch a document before saving it. Updates retry older document timeouts once. To retry a specific chat, open it and choose **Back up open chat**. Files already saved are skipped.
 
-Check **Gaps** before clearing WhatsApp. Use **Attach file** to add a missing file from your computer. Some images are previews. Older history and view-once media may be unavailable.
+### Check files
+
+- **Verify files** works offline. It reads saved attachments and checks sizes and content against recorded checksums. It also checks each transcript. A damaged transcript needs a trusted copy of `messages.json` before updates can continue for that chat.
+- **Original** means a downloaded file or a file you supplied. **Preview** means an image displayed by WhatsApp Web. **Missing from disk** means a saved file is gone. **Corrupt** means the size or checksum changed. **Not downloaded** counts messages with no saved attachment.
+- Older attachments use the checksum prefix in the filename. A match records the full checksum. **Unverified** means there is no reference checksum. The first check of an older transcript records a baseline for future checks.
+- **Retry missing files** opens affected chats on WhatsApp Web. Default exclusions and the announcement setting apply. Chats absent from the current list stay in your archive. Enable **Try originals** to include previews. Several messages can share one preview file. A repaired file uses a separate path if the damaged file still exists.
+- **Download diagnostics** exports counts, error codes and explanations to `ChatBindery-diagnostics.json`. Share only that file. Local `last-run.json`, `resume.json` and transcripts can identify chats.
+
+Check **Gaps** before clearing WhatsApp. Use **Attach file** for a local copy. Verification cannot tell whether WhatsApp omitted messages or media. Phone imports, manual files and view-once messages are excluded from automatic retries.
 
 ## CSV
 

@@ -302,13 +302,16 @@ function documents() {
       };
     }
     if (id === 'photo')
-      row.innerHTML = '<div data-testid="msg-container"><div data-testid="image-thumb">Photo</div></div>';
+      row.innerHTML =
+        '<div data-testid="msg-container"><div data-testid="image-thumb">Photo</div></div>';
     else render(false);
   }
 }
 async function checkDocuments(page) {
   await page.evaluate(async () => {
-    const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('ChatBindery Archive');
+    const root = await (
+      await navigator.storage.getDirectory()
+    ).getDirectoryHandle('ChatBindery Archive');
     const read = async (dir, name) => (await dir.getFileHandle(name)).getFile();
     const index = JSON.parse(await (await read(root, 'index.json')).text());
     let chat = root;
@@ -344,7 +347,10 @@ async function run() {
     const first = await Promise.race([once(server.stdout, 'data'), once(server, 'exit')]);
     assert.match(String(first[0]), /Listening on/);
     browser = await chromium.launch({ channel: 'chrome', headless: true });
-    page = await browser.newPage({ viewport: { width: 1110, height: 870 }, acceptDownloads: false });
+    page = await browser.newPage({
+      viewport: { width: 1110, height: 870 },
+      acceptDownloads: false,
+    });
     const clicks = [],
       errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -388,7 +394,11 @@ async function run() {
             bytes[meta.path.split('.').at(-1)] = file.size > 100 ? file.size : await file.text();
           }
         }
-        return { names: index.chats.map((c) => c.name).sort(), bytes, warnings: index.totals.warnings };
+        return {
+          names: index.chats.map((c) => c.name).sort(),
+          bytes,
+          warnings: index.totals.warnings,
+        };
       });
     await click('Choose folder');
     await click('Back up open chat');
@@ -438,7 +448,15 @@ async function run() {
     await done();
     await checkDocuments(page);
     const expected = [
-      'load-jpeg', 'jpeg', 'load-heic', 'heic', 'load-auto', 'auto', 'card', 'inert', 'photo',
+      'load-jpeg',
+      'jpeg',
+      'load-heic',
+      'heic',
+      'load-auto',
+      'auto',
+      'card',
+      'inert',
+      'photo',
     ];
     assert.deepEqual(clicks.slice(8), expected);
     await click('Back up open chat');
@@ -498,8 +516,82 @@ async function run() {
     await click('Backup options');
     await click('Default chats · 1 excluded');
     await button('Save selection · 3 / 4').waitFor({ timeout: 10000 });
-    assert.equal(await panel.getByRole('checkbox', { name: 'Design group Group' }).isChecked(), false);
+    assert.equal(
+      await panel.getByRole('checkbox', { name: 'Design group Group' }).isChecked(),
+      false,
+    );
     console.log('PASS · Single chat, five downloads, repeat update, one-off group and archive');
+    await click('Close');
+    await page.evaluate(async () => {
+      const root = await (
+        await navigator.storage.getDirectory()
+      ).getDirectoryHandle('ChatBindery Archive');
+      const json = async (dir, name) =>
+        JSON.parse(await (await (await dir.getFileHandle(name)).getFile()).text());
+      const ada = (await json(root, 'index.json')).chats.find((c) => c.name === 'Ada');
+      let dir = root;
+      for (const part of ada.dir.split('/')) dir = await dir.getDirectoryHandle(part);
+      const files = await dir.getDirectoryHandle('files');
+      const meta = (await json(dir, 'messages.json')).messages.find((m) => m.id === 'ABC08')
+        .files[0];
+      const write = await (await files.getFileHandle(meta.path)).createWritable();
+      await write.write(new Uint8Array(meta.size));
+      await write.close();
+    });
+    await click('Check files');
+    await click('Verify files');
+    await panel
+      .locator('#verified')
+      .filter({ hasText: 'files verified' })
+      .waitFor({ timeout: 10000 });
+    assert.equal(await panel.locator('.health-grid dt:has-text("Corrupt") + dd').innerText(), '1');
+    assert.equal(await panel.locator('.health-grid dt:has-text("Missing from disk") + dd').innerText(), '0');
+    assert.equal(await panel.locator('.health-grid dt:has-text("Not downloaded") + dd').innerText(), '3');
+    assert.match(await panel.locator('#retryHint').innerText(), /4 messages in the archive/);
+    await click('Download diagnostics');
+    await page.locator('#out').filter({ hasText: 'diagnostics.json' }).waitFor({ timeout: 5000 });
+    const text = await page.locator('#out').getAttribute('data-diagnostics');
+    assert.equal(JSON.parse(text).lastVerification.corrupt, 1);
+    assert.doesNotMatch(text, /Ada|ABC0|\.pdf|group|Archive\//i);
+    const n = clicks.length;
+    await click('Retry missing files');
+    await button('Back up open chat').waitFor({ state: 'visible', timeout: 30000 });
+    assert.deepEqual(errors, []);
+    assert.deepEqual(clicks.slice(n), ['pdf']);
+    // The voice note named "missing" from notes() has since disappeared from Web.
+    assert.match(
+      await panel.locator('#last').innerText(),
+      /1 recovered · 1 unresolved · 1 skipped/,
+    );
+    assert.match(await panel.locator('#details').textContent(), /Message not found on Web/);
+    await click('Check files');
+    await click('Verify files');
+    await panel
+      .locator('#verified')
+      .filter({ hasText: 'files verified' })
+      .waitFor({ timeout: 10000 });
+    assert.equal(await panel.locator('.health-grid dt:has-text("Corrupt") + dd').innerText(), '0');
+    await click('Close');
+    console.log('PASS · Same-size corruption, diagnostics, targeted PDF recovery and verification');
+    await click('Backup options');
+    await click('Rescan older messages and files');
+    await panel
+      .locator('#step')
+      .filter({ hasText: /page 1/ })
+      .waitFor({ timeout: 12000 });
+    await click('Stop');
+    await button('Resume backup').waitFor({ timeout: 7000 });
+    await click('Reload folder');
+    await click('Resume backup');
+    await done();
+    assert.equal(await button('Resume backup').isVisible(), false);
+    assert.deepEqual((await stored()).names, [
+      'Ada',
+      'Archived chat',
+      'Case files',
+      'Design group',
+    ]);
+    console.log('PASS · Stop, reopen folder, resume rescan, preserve excluded group');
   } catch (err) {
     if (panel)
       console.error(

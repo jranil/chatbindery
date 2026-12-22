@@ -25,7 +25,8 @@
       const [response] = await chrome.scripting.executeScript({
         target,
         func: async (op, arg, session) => {
-          if (location.origin !== 'https://web.whatsapp.com') return { error: 'WhatsApp Web closed.' };
+          if (location.origin !== 'https://web.whatsapp.com')
+            return { error: 'WhatsApp Web closed.' };
           try {
             return { value: await globalThis.DayfileReader(op, arg, session) };
           } catch (e) {
@@ -90,14 +91,71 @@
         ? Uint8Array.fromBase64(part.encoded)
         : Uint8Array.from(atob(part.encoded), (c) => c.charCodeAt(0));
       if (!data.length || offset + data.length > size) return null;
-      if (!offset && (!mime || mime === 'application/octet-stream')) detected = fileType(data, kind);
+      if (!offset && (!mime || mime === 'application/octet-stream'))
+        detected = fileType(data, kind);
       chunks.push(new Blob([data]));
       offset += data.length;
     } while (offset < size);
     return new Blob(chunks, { type: detected || mime });
   }
-  const needsFile = (m) =>
-    m.kind && m.kind !== 'view once' && !m.files?.some((f) => !f.missing && !f.preview);
+  const { needsFile } = A;
+  const queueItem = ({ name, area, duplicate, index }) => ({ name, area, duplicate, index });
+  function validRun(run) {
+    const strings = (list) =>
+      Array.isArray(list) &&
+      list.every((s) => {
+        try {
+          const id = JSON.parse(s);
+          return (
+            typeof s === 'string' &&
+            Array.isArray(id) &&
+            id.length === 3 &&
+            [null, 'all', 'archived'].includes(id[0]) &&
+            typeof id[1] === 'string'
+          );
+        } catch {
+          return false;
+        }
+      });
+    return (
+      run?.active === true &&
+      /^[a-f0-9-]{36}$/.test(run.id) &&
+      strings(run.done) &&
+      typeof run.rescan === 'boolean' &&
+      typeof run.previews === 'boolean' &&
+      ['all', 'current', 'picked', 'retry'].includes(run.mode) &&
+      ['all', 'archived', 'current'].every((k) => !run.queue?.[k] || strings(run.queue[k])) &&
+      !!run.queue &&
+      typeof run.queue === 'object' &&
+      !Array.isArray(run.queue) &&
+      (run.mode === 'picked' || run.items == null) &&
+      (run.mode !== 'picked' ||
+        (Array.isArray(run.items) &&
+          run.items.length > 0 &&
+          run.items.every(
+            (t) => typeof t?.name === 'string' && ['all', 'archived'].includes(t.area),
+          )))
+    );
+  }
+  function newRun(rescan, scope) {
+    const mode = Array.isArray(scope)
+      ? 'picked'
+      : scope === 'current'
+        ? 'current'
+        : scope?.retry || scope === 'retry'
+          ? 'retry'
+          : 'all';
+    return {
+      active: true,
+      id: crypto.randomUUID(),
+      rescan,
+      mode,
+      done: [],
+      queue: {},
+      items: mode === 'picked' ? scope.map(queueItem) : undefined,
+      previews: !!scope?.previews,
+    };
+  }
   // Give older menu and two-stage document failures one more pass beyond
   // the incremental checkpoint. Further retries are explicit.
   const missedMedia = (m) =>
@@ -116,7 +174,13 @@
       (item.group && !c.group)
     )
       return false;
-    if (options.profilePhones && !c.group && !c.phone && !c.profileChecked && !A.phoneNumber(c.name))
+    if (
+      options.profilePhones &&
+      !c.group &&
+      !c.phone &&
+      !c.profileChecked &&
+      !A.phoneNumber(c.name)
+    )
       return false;
     return !c.messages.some(
       (m) =>
@@ -222,10 +286,12 @@
       if (!list.items.length) throw Error('No chats found. Widen WhatsApp Web and select All.');
       this.report.listed += list.items.length;
       this.report.expected += list.count;
-      if (list.count > list.items.length)
+      if (list.count > list.items.length) {
+        A.record(this.report, 'listing');
         this.report.errors.push(
           which + ' · Found ' + list.items.length + ' of ' + list.count + ' rows. Check the list.',
         );
+      }
       return list;
     }
     async choices() {
@@ -241,23 +307,31 @@
         await this.close();
       }
     }
-    async attachment(c, row, progress) {
+    async attachment(c, row, progress, saved) {
       const signal = this.active.signal;
       const label = row.name || row.kind;
       this.update(progress + ' · ' + (row.downloadable ? 'Downloading ' : 'Saving ') + label);
       let blob;
       try {
-        const readFile = () => collect(this.read.bind(this), row.id, () => signal.aborted, row.kind);
-        if (row.available && !row.downloadable) blob = await readFile();
+        const readFile = () =>
+          collect(this.read.bind(this), row.id, () => signal.aborted, row.kind);
+        const upgradePreview =
+          this.plan.mode === 'retry' &&
+          row.preview &&
+          saved?.files?.some((f) => f.preview && !f.missing);
+        if (row.available && !row.downloadable && !upgradePreview) blob = await readFile();
         // A video player can expose a streaming URL that isn't a readable file.
         const retry =
           !blob &&
           row.available &&
           !row.downloadable &&
           ['video', 'voice', 'audio', 'document'].includes(row.kind);
-        if (row.downloadable || retry) {
-          let ready = await this.read('download', { id: row.id, retry: !!retry });
-          if (ready?.available) {
+        if (row.downloadable || retry || upgradePreview) {
+          let ready = await this.read('download', {
+            id: row.id,
+            retry: !!(retry || upgradePreview),
+          });
+          if (ready?.available && !(upgradePreview && ready.preview)) {
             blob = await readFile();
             // A direct download can reveal a streaming player instead of a file.
             // Ask for the message menu once, without playing the stream.
@@ -270,8 +344,8 @@
             row.name = ready.name || row.name;
             if (row.kind === 'file' || row.kind === 'photo') row.kind = ready.kind || row.kind;
             row.preview = !!ready.preview;
-          } else if (row.available && row.preview) blob = await readFile();
-          else row.fileIssue = ready?.issue || 'read';
+          } else if (row.available && row.preview && !upgradePreview) blob = await readFile();
+          else row.fileIssue = ready?.issue || (ready?.preview ? 'unavailable' : 'read');
         }
       } catch (err) {
         signal.throwIfAborted();
@@ -281,7 +355,7 @@
           )
         )
           throw err;
-        row.fileIssue = 'read';
+        row.fileIssue = /timed out reading (download|chunk)/i.test(err.message) ? 'timeout' : 'read';
         return;
       }
       signal.throwIfAborted();
@@ -291,8 +365,85 @@
       }
       delete row.fileIssue;
       if (row.kind === 'file') row.kind = A.kind(row.name || '', blob.type);
-      row.files = [await this.store.put(c, blob, row)];
+      const lost = saved?.files?.filter((f) => f.missing && !f.preview);
+      const expected = !row.preview && lost?.length === 1 ? A.expectedHash(lost[0]) : '';
+      const file = await this.store.put(c, blob, row, expected, signal);
+      if (!file) {
+        row.fileIssue = 'changed';
+        return;
+      }
+      row.files = [file];
       row.name ||= row.files[0].name;
+    }
+    async repair(chat, progress) {
+      let c = chat;
+      const targets = new Map(
+        c.messages.filter((m) => A.retryable(m, this.plan.previews)).map((m) => [m.id, m]),
+      );
+      const total = targets.size;
+      this.report.targets += total;
+      const changes = new Map();
+      let downloaded = 0,
+        recovered = 0,
+        stalled = 0,
+        previous;
+      const visited = new Set();
+      this.flush = async () => {
+        if (!changes.size) return;
+        c = await this.store.commit({
+          ...c,
+          messages: c.messages.map((m) => changes.get(m.id) || m),
+        });
+        changes.clear();
+      };
+      for (let page = 0; targets.size && page < 5000; page++) {
+        let snap = await this.read('page', page > 0);
+        if (!snap.data.length) snap = await this.read('page', 'retry');
+        const before = visited.size;
+        for (const m of snap.data) {
+          visited.add(m.id);
+          const saved = targets.get(m.id);
+          if (!saved || m.unknown || m.kind === 'view once') continue;
+          this.active.signal.throwIfAborted();
+          const row = { ...m, kind: m.kind || saved.kind, name: m.name || saved.name };
+          if (row.downloadable || row.available) await this.attachment(c, row, progress, saved);
+          // Only merge attachment fields for an exact archived ID. Leave text, dates,
+          // coverage, preview keys and the incremental update boundary untouched.
+          const patch = { ...saved, fileIssue: row.fileIssue || 'unavailable' };
+          if (row.files?.length) {
+            patch.files = row.files;
+            patch.name ||= row.name;
+            downloaded++;
+          }
+          const [next] = A.merge([saved], [patch]);
+          changes.set(m.id, next);
+          targets.delete(m.id);
+          if (!needsFile(next)) recovered++;
+          else A.record(this.report, A.fileCause(patch));
+          if (changes.size >= 8) await this.flush();
+          this.active.signal.throwIfAborted();
+        }
+        this.update(progress + ' · ' + (total - targets.size) + ' / ' + total + ' files');
+        stalled =
+          previous != null && snap.pos >= previous && visited.size === before ? stalled + 1 : 0;
+        previous = snap.pos;
+        if (!snap.data.length || stalled >= 3) {
+          if (targets.size) A.record(this.report, 'history');
+          break;
+        }
+        if (snap.atEnd) break;
+      }
+      this.active.signal.throwIfAborted();
+      for (const m of targets.values()) {
+        changes.set(m.id, { ...m, fileIssue: 'row' });
+        A.record(this.report, 'row');
+      }
+      this.canSkip(false);
+      this.active = null;
+      await this.flush();
+      this.report.recovered += recovered;
+      this.report.unresolved += total - recovered;
+      return { ...A.summary(c), added: 0, downloaded, partial: false };
     }
     async capture(t, rescan, progress) {
       const open = (item) =>
@@ -316,6 +467,7 @@
       }
       const { group, announcement } = opened;
       if (announcement) return null;
+      if (this.plan.mode === 'retry') return this.repair(this.repairs.get(t.name), progress);
       let c,
         downloaded = 0,
         existing,
@@ -345,23 +497,44 @@
           this.store.options.order,
         );
       };
+      let head,
+        frontier,
+        jump,
+        resumeFrom,
+        currentBatch = [],
+        savedAt = 0;
       const checkpoint = async (rows) => {
+        if (!c || !rows.length) return;
         const draft = await this.store.commit({
           ...c,
           messages: A.merge(c.messages, rows),
           renderedRows: false,
           coverage: 'Interrupted · retry',
           lastWeb: '',
+          checkpoint: {
+            run: this.plan.id,
+            head,
+            frontier: !disjoint && !pending.size ? frontier : undefined,
+            boundary: boundary && [...boundary],
+            coverage: c.coverage,
+            renderedRows: c.renderedRows,
+            files: this.store.options.files,
+          },
         });
         // Keep the original baseline for counts and incremental stop conditions.
         c.dir = draft.dir;
         c.updated = draft.updated;
+        c.transcriptHash = draft.transcriptHash;
+        savedAt = downloaded;
       };
+      this.flush = () => checkpoint(freshRows(currentBatch));
       for (let page = 0; page < 5000; page++) {
         if (this.stopped) throw Error('Stopped');
-        let snap = await this.read('page', page > 0);
+        let snap = jump;
+        jump = null;
+        if (!snap) snap = await this.read('page', page > 0);
         if (!snap.data.length) snap = await this.read('page', 'retry');
-        const batch = snap.data;
+        const batch = (currentBatch = snap.data);
         if (!batch.length) {
           if (seen.size) break;
           if (snap.phone) throw Error('Older history on phone, no messages loaded');
@@ -370,7 +543,10 @@
         }
         if (!c) {
           const old = A.findChat(this.store.chats, t, batch);
+          if (old && this.store.damaged.has(old.key))
+            throw Error('Transcript checksum mismatch. Restore messages.json before updating.');
           c = old ? { ...old } : this.store.startChat(t, group || batch.some((m) => m.group));
+          head = batch.map((m) => m.id).slice(-12);
           if (!t.openChat) c.archived = t.area === 'archived';
           existing = new Map(c.messages.map((m) => [m.id, m]));
           if (this.store.options.files)
@@ -378,7 +554,9 @@
               c.messages
                 .filter(
                   (m) =>
-                    needsFile(m) && !m.files?.some((f) => f.preview) && (t.openChat || missedMedia(m)),
+                    needsFile(m) &&
+                    !m.files?.some((f) => f.preview) &&
+                    (t.openChat || missedMedia(m)),
                 )
                 .map((m) => m.id),
             );
@@ -386,7 +564,18 @@
           // web IDs, never timestamps, pending rows or manually attached files.
           const draft = c.coverage === 'Interrupted · retry';
           const legacy = c.renderedRows == null && c.messages.some((m) => m.unknown);
-          if (!rescan && !draft && !legacy && old) {
+          const cp = c.checkpoint;
+          if (draft && cp?.run === this.plan.id && cp.files === this.store.options.files) {
+            if (
+              Array.isArray(cp.head) &&
+              Array.isArray(cp.frontier?.anchors) &&
+              cp.frontier.anchors.some((id) => existing.has(id))
+            )
+              resumeFrom = cp;
+            if (!rescan && Array.isArray(cp.boundary)) boundary = new Set(cp.boundary);
+            c.coverage = cp.coverage;
+            c.renderedRows = cp.renderedRows;
+          } else if (!rescan && !draft && !legacy && old) {
             const tail = c.recentWeb || c.messages.slice(-32).map((m) => m.id);
             boundary = new Set(
               tail.filter(
@@ -408,7 +597,11 @@
           if (!seen.has(id) && (!existing.has(id) || existing.get(id).unknown)) pending.add(id);
         }
         // Persist the transcript before the first attachment can create a files-only folder.
-        if (!c.updated && this.store.options.files && batch.some((m) => m.available || m.downloadable))
+        if (
+          !c.updated &&
+          this.store.options.files &&
+          batch.some((m) => m.available || m.downloadable)
+        )
           await checkpoint(freshRows(batch));
         for (const m of batch) {
           this.active.signal.throwIfAborted();
@@ -431,8 +624,7 @@
             !saved?.files?.some((f) => !f.missing && (!f.preview || (m.preview && !m.downloadable)))
           ) {
             attempted.add(m.id);
-            await this.attachment(c, row, progress);
-            this.active.signal.throwIfAborted();
+            await this.attachment(c, row, progress, saved);
             if (
               row.kind === 'document' &&
               row.fileIssue === 'timeout' &&
@@ -440,13 +632,22 @@
             )
               row.fileIssue = 'retry-timeout';
             if (row.files) downloaded++;
+            else A.record(this.report, A.fileCause(row));
           }
+          if (!this.store.options.files && needsFile(row) && !saved?.files?.length)
+            row.fileIssue = 'disabled';
           if (prior?.files && !m.name) row.name = prior.name;
           if (!m.stamp && prior?.stamp) row.stamp = prior.stamp;
           if (!row.day && prior?.day) row.day = prior.day;
           seen.set(m.id, row);
+          this.active.signal.throwIfAborted();
+          if (downloaded - savedAt >= 8) await checkpoint(freshRows(batch));
         }
-        this.update(progress + ' · ' + seen.size.toLocaleString() + ' messages · page ' + (page + 1));
+        currentBatch = [];
+        frontier = { anchors: batch.slice(0, 4).map((m) => m.id), distance: snap.distance };
+        this.update(
+          progress + ' · ' + seen.size.toLocaleString() + ' messages · page ' + (page + 1),
+        );
         phone ||= snap.phone;
         reachedBoundary ||=
           boundary && batch.some((m) => boundary.has(m.id) && (!m.unknown || m.id === c.lastWeb));
@@ -462,8 +663,20 @@
         if (previous && snap.pos >= previous.pos && !earlier.length) stalled++;
         else stalled = 0;
         if (stalled >= 3) break;
-        if ((page + 1) % 20 === 0) await checkpoint(freshRows());
+        if ((page + 1) % 10 === 0) await checkpoint(freshRows());
         previous = { ids: new Set(order), pos: snap.pos };
+        if (resumeFrom && order.some((id) => resumeFrom.head.includes(id))) {
+          const marker = resumeFrom.frontier;
+          resumeFrom = null;
+          if (!order.some((id) => marker.anchors.includes(id))) {
+            this.update(progress + ' · Finding checkpoint…');
+            const found = await this.read('checkpoint', marker);
+            if (found?.data?.some((m) => marker.anchors.includes(m.id))) {
+              jump = found;
+              previous = null;
+            } else A.record(this.report, 'anchor');
+          }
+        }
       }
       this.active.signal.throwIfAborted();
       if (
@@ -484,11 +697,14 @@
           this.active.signal.throwIfAborted();
           if (e.message === 'Timed out reading profile.') this.call('cancel').catch(() => {});
           this.report.errors.push(t.name + ' · Contact info unavailable.');
+          A.record(this.report, 'profile');
         }
       }
       this.active.signal.throwIfAborted();
       this.canSkip(false);
       this.active = null;
+      this.flush = null;
+      delete c.checkpoint;
       const issue = disjoint
         ? 'Pages did not overlap'
         : pending.size
@@ -522,6 +738,7 @@
       const unchanged =
         !rescan &&
         baseline &&
+        !baseline.checkpoint &&
         before === c.messages.length &&
         baseline.messages.length === before &&
         baseline.coverage === c.coverage &&
@@ -534,18 +751,69 @@
         JSON.stringify(baseline.recentWeb) === JSON.stringify(c.recentWeb) &&
         c.messages.every(
           (m, i) =>
-            m === baseline.messages[i] || JSON.stringify(m) === JSON.stringify(baseline.messages[i]),
+            m === baseline.messages[i] ||
+            JSON.stringify(m) === JSON.stringify(baseline.messages[i]),
         );
       const saved = unchanged ? baseline : await this.store.commit(c);
-      return { ...A.summary(saved), added: saved.messages.length - before, downloaded, partial, issue };
+      return {
+        ...A.summary(saved),
+        added: saved.messages.length - before,
+        downloaded,
+        partial,
+        issue,
+      };
     }
     async run(rescan = false, scope = null) {
       const r = this.report;
       const exclude = new Set(this.store.options.exclude);
-      const single = scope === 'current';
-      const picked = Array.isArray(scope) ? new Map(scope.map((item) => [choice(item), item])) : null;
-      let archived = false;
+      const resume = scope === 'resume';
+      const plan = (this.plan = resume
+        ? structuredClone(this.store.resume)
+        : newRun(rescan, scope));
+      if (resume && !validRun(plan)) {
+        await this.close();
+        throw Error('No interrupted backup. Reload the folder.');
+      }
+      rescan = plan.rescan;
+      Object.assign(r, { mode: plan.mode, resumed: resume, rescan });
+      const single = plan.mode === 'current';
+      const retry = plan.mode === 'retry';
+      const picked = plan.items ? new Map(plan.items.map((item) => [choice(item), item])) : null;
+      const done = new Set(plan.done);
+      const listedRepairs = new Set();
+      const completed = async (t) => {
+        done.add(choice(t));
+        plan.done = [...done];
+        await this.store.saveRun(plan);
+      };
+      let archived = false,
+        finished = false;
       try {
+        if (retry) {
+          if (!this.store.options.files) throw Error('Turn on downloads in Backup options.');
+          Object.assign(r, { retry: true, targets: 0, recovered: 0, unresolved: 0, unlisted: [] });
+          this.repairs = new Map();
+          const web = this.store.chats.filter((c) => c.source === 'web');
+          for (const c of web) {
+            if (!c.messages.some((m) => A.retryable(m, plan.previews))) continue;
+            if (this.store.damaged.has(c.key)) {
+              r.errors.push(c.name + ' · Transcript checksum mismatch. Restore messages.json.');
+              A.record(r, 'transcript');
+              continue;
+            }
+            if (web.some((other) => other !== c && other.name === c.name)) {
+              r.errors.push(c.name + ' · Duplicate name. Back up the open chat.');
+              A.record(r, 'selection');
+              continue;
+            }
+            this.repairs.set(c.name, c);
+          }
+          if (!this.repairs.size) {
+            finished = true;
+            return r;
+          }
+        }
+        if (!single && !resume) await this.store.saveRun(plan);
         for (const which of single ? ['current'] : ['all', 'archived']) {
           if (this.stopped || (which === 'archived' && !archived)) break;
           if (picked && ![...picked.values()].some((item) => item.area === which)) {
@@ -569,12 +837,14 @@
           );
           // Check unread chats immediately, then unsaved chats. Don't keep
           // retrying previously failed rows ahead of new activity on every update.
-          const queue = picked
+          let queue = picked
             ? list.items.filter((t) => picked.delete(choice(t)))
-            : list.items.slice();
+            : retry
+              ? list.items.filter((t) => this.repairs.has(t.name))
+              : list.items.slice();
           if (picked) {
             r.listed -= list.items.length - queue.length;
-            r.expected = scope.length;
+            r.expected = plan.items.length;
           }
           const failed = new Set(
             (this.store.last?.saved ? this.store.last.errors : []).map((e) => e.split(' · ')[0]),
@@ -582,8 +852,34 @@
           const priority = (t) =>
             t.unread ? 0 : savedNames.has(t.name) ? 2 : failed.has(t.name) ? 3 : 1;
           if (!rescan) queue.sort((a, b) => priority(a) - priority(b));
+          if (plan.queue[which]) {
+            const ordered = new Map(plan.queue[which].map((id, i) => [id, i]));
+            if (single && !ordered.has(choice(queue[0])))
+              throw Error('Open the original chat before resuming.');
+            const live = new Set(queue.map(choice));
+            if (
+              !retry &&
+              !picked &&
+              [...ordered.keys()].some((id) => !done.has(id) && !live.has(id))
+            ) {
+              r.errors.push('Some chats moved or disappeared. Check the chat list.');
+              A.record(r, 'selection');
+            }
+            queue = queue
+              .filter((t) => ordered.has(choice(t)) && !done.has(choice(t)))
+              .sort((a, b) => ordered.get(choice(a)) - ordered.get(choice(b)));
+          } else {
+            plan.queue[which] = queue.map(choice);
+            await this.store.saveRun(plan);
+          }
           for (const [i, t] of queue.entries()) {
             if (this.stopped) break;
+            if (retry) listedRepairs.add(t.name);
+            if ((retry || resume) && t.duplicate) {
+              r.errors.push(t.name + ' · Duplicate name. Back up the open chat.');
+              A.record(r, 'selection');
+              continue;
+            }
             if (!single && !picked && exclude.has(choice(t))) {
               r.skipped++;
               continue;
@@ -596,6 +892,7 @@
             if (
               !single &&
               !picked &&
+              !retry &&
               !rescan &&
               alreadySaved(this.store.chats, t, this.store.options)
             ) {
@@ -610,28 +907,37 @@
               ' · ' +
               t.name;
             this.active = new AbortController();
+            this.flush = null;
             this.canSkip(true);
             this.update(label);
             try {
               const result = await this.capture(t, rescan, label);
               if (!result) {
                 r.announcements.push(t.name);
+                await completed(t);
                 continue;
               }
               r.results.push(result);
               r.saved++;
               r.added += result.added;
               r.downloaded += result.downloaded;
-              if (result.partial) r.errors.push(t.name + ' · ' + result.issue + '.');
+              if (result.partial) {
+                r.errors.push(t.name + ' · ' + result.issue + '.');
+                A.record(r, 'history');
+              }
+              await completed(t);
             } catch (e) {
+              if (this.active && this.flush) await this.flush();
               if (this.stopped) break;
               if (this.active) this.call('cancel').catch(() => {});
               if (this.active?.signal.aborted) {
                 r.manual.push(t.name);
+                await completed(t);
                 continue;
               }
               r.failed++;
               r.errors.push(t.name + ' · ' + e.message);
+              A.record(r, A.classify(e));
               // A single conversation must not prevent the rest from being saved.
               // Only failures affecting the whole tab or archive stop the run.
               if (
@@ -641,26 +947,43 @@
                   'SecurityError',
                   'NoModificationAllowedError',
                 ].includes(e.name) ||
-                /WhatsApp Web closed|stopped responding|no tab with id|cannot access contents|changed in another|would remove|Incomplete file|disk full|not enough space|DayfileReader is not a function/i.test(
+                /WhatsApp Web closed|stopped responding|no tab with id|cannot access contents|changed in another|would remove|Incomplete file|write verification|disk full|not enough space|DayfileReader is not a function/i.test(
                   e.message,
                 )
               )
                 throw Error('Run paused. Check the folder and WhatsApp tab.');
             } finally {
               this.active = null;
+              this.flush = null;
               this.canSkip(false);
             }
           }
           if (which === 'archived' && !this.stopped) await this.read('back');
+          if (retry && listedRepairs.size === this.repairs.size) break;
         }
         if (picked && !this.stopped)
           for (const t of picked.values()) {
             r.failed++;
+            A.record(r, 'selection');
             r.errors.push(t.name + ' · Selection changed. Choose this chat again.');
           }
+        if (retry && !this.stopped) {
+          const completedNames = new Set([...done].map((id) => JSON.parse(id)[1]));
+          for (const name of this.repairs.keys()) {
+            if (listedRepairs.has(name) || completedNames.has(name)) continue;
+            // Clearing WhatsApp does not remove a local archive. No transfer
+            // was attempted for a chat that is no longer on the live list.
+            r.unlisted.push(name);
+            A.record(r, 'unlisted');
+          }
+        }
+        finished = !this.stopped;
       } catch (e) {
         if (!this.stopped && single && !r.listed) throw e;
-        if (!this.stopped) r.errors.push(e.message);
+        if (!this.stopped) {
+          r.errors.push(e.message);
+          if (!e.message.startsWith('Run paused.')) A.record(r, A.classify(e));
+        }
       } finally {
         await this.close();
         r.stopped = this.stopped;
@@ -668,6 +991,7 @@
         if (!single || r.listed || this.stopped) {
           this.update('Saving index…');
           await this.store.finish(r);
+          if (finished) await this.store.saveRun(null);
         }
       }
       return r;
@@ -719,10 +1043,11 @@
       const n = (counts.get(key) || 0) + 1;
       counts.set(key, n);
       const name =
-        body.match(/^<attached:\s*(.+)>/i)?.[1] || body.match(/^(.+?)\s*\(file attached\)/i)?.[1] || '';
-      const omitted = /^<?(?:media|audio|video|image|document|voice message|sticker) omitted>?$/i.test(
-        body,
-      );
+        body.match(/^<attached:\s*(.+)>/i)?.[1] ||
+        body.match(/^(.+?)\s*\(file attached\)/i)?.[1] ||
+        '';
+      const omitted =
+        /^<?(?:media|audio|video|image|document|voice message|sticker) omitted>?$/i.test(body);
       return {
         id: 'export:' + n + ':' + key,
         at,
@@ -736,5 +1061,5 @@
     if (data.attachments.length && !c.updated) c = await store.commit(c);
     return addFiles(store, c, data.attachments, update);
   }
-  Object.assign(A, { Backup, connectTab, choice, addFiles, importChat });
+  Object.assign(A, { Backup, connectTab, choice, addFiles, importChat, validRun });
 })();

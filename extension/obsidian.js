@@ -86,6 +86,7 @@
   }
   async function exportObsidian(store, progress = () => {}, signal) {
     signal?.throwIfAborted();
+    if (store.damaged.size) throw Error('Transcript checksum mismatch. Check files before exporting.');
     const chats = A.libraryRows(store.chats).map((row) => row.c);
     if (!chats.length) throw Error('No chats to export.');
     const root = await openFolder(store.root);
@@ -100,6 +101,8 @@
       const blob = await store.binary(c, f);
       const check = () => signal?.throwIfAborted();
       const hash = await A.fileHash(blob, check);
+      if (!hash.startsWith(A.expectedHash(f)))
+        throw Error('File checksum mismatch. Run Check files before exporting.');
       if (files.has(hash)) return files.get(hash);
       media ||= await sub(root, 'Attachments', true);
       const name = attachmentName(f, hash);
@@ -154,16 +157,16 @@
           for (const f of m.files || []) {
             if (f.missing) {
               result.missing++;
-              lines.push('', '_Missing file_ · ' + inline(f.name));
+              lines.push('', (f.damage ? '_Corrupt file_' : '_Missing file_') + ' · ' + inline(f.name));
               continue;
             }
             const file = await copy(c, f);
             const url = '../Attachments/' + file;
-            lines.push('', link(f.name, url));
+            lines.push('', link(f.name, url) + ' · ' + A.fileLabel(f));
             if (embed.test(file)) lines.push('', '![](' + pathURL(url) + ')');
           }
           const issue = A.status(m);
-          if (issue && issue !== 'File missing') {
+          if (issue && !['File missing', 'Web image'].includes(issue)) {
             if (m.kind && !m.files?.length && m.kind !== 'view once') result.missing++;
             lines.push('', [m.kind, m.name, issue].filter(Boolean).map(inline).join(' · '));
           }

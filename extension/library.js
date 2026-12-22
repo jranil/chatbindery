@@ -143,6 +143,7 @@
             'File paths',
             'Status',
             'Previous text',
+            'File status',
           ];
     const lines = [header.map(csvCell).join(',')];
     for (const row of rows) {
@@ -161,6 +162,7 @@
               (m.files || []).map((f) => c.dir + '/files/' + f.path).join('\n'),
               A.status(m),
               (m.previous || []).join('\n'),
+              (m.files || []).map(A.fileLabel).join('\n'),
             ];
       lines.push(values.map(csvCell).join(','));
     }

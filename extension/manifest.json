@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "ChatBindery — Offline Chat Backup",
   "short_name": "ChatBindery",
-  "version": "0.3.0",
+  "version": "0.3.5",
   "minimum_chrome_version": "116",
   "description": "Back up WhatsApp Web chats and files locally. Search offline, read HTML transcripts and export to CSV or Obsidian.",
   "permissions": ["sidePanel", "scripting"],

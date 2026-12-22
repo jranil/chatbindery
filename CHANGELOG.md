@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.3.5
+
+- **Check files** verifies attachments and transcripts offline. Original files, previews, missing files and damaged copies have separate labels.
+- **Resume backup** restores the interrupted selection, skips completed chats and checks for new messages before returning to the saved position.
+- **Retry missing files** targets unresolved attachments. You can also request originals for saved previews.
+- **Download diagnostics** saves error codes, explanations and counts without chat content or identifiers.
+
 ## 0.3.0
 
 - Fixed document timeouts by using **Download** in the message menu when the file card does not save the original.

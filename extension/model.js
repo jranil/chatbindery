@@ -29,9 +29,15 @@
     const key = label.toLowerCase();
     if (/^(yesterday|دیروز|أمس)$/.test(key)) day.setDate(day.getDate() - 1);
     else if (!/^(today|امروز|اليوم)$/.test(key)) {
-      const n = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'].indexOf(
-        key,
-      );
+      const n = [
+        'sunday',
+        'monday',
+        'tuesday',
+        'wednesday',
+        'thursday',
+        'friday',
+        'saturday',
+      ].indexOf(key);
       if (n === -1) return label;
       day.setDate(day.getDate() - ((day.getDay() - n + 7) % 7 || 7));
     }
@@ -72,7 +78,9 @@
       before.body &&
       (!m.body ||
         (m.cut && !before.cut) ||
-        /^(this message was deleted|you deleted this message|waiting for this message)/i.test(m.body));
+        /^(this message was deleted|you deleted this message|waiting for this message)/i.test(
+          m.body,
+        ));
     const out = {
       ...before,
       ...m,
@@ -88,13 +96,15 @@
       const files = new Map([...(before.files || []), ...(m.files || [])].map((f) => [f.path, f]));
       out.files = [...files.values()];
       if (out.files.some((f) => !f.missing)) delete out.fileIssue;
-      if (
-        before.files?.length === 1 &&
-        before.files[0].missing &&
-        ['voice', 'audio', 'video'].includes(m.kind) &&
-        m.files?.some((f) => !f.missing && !f.preview)
-      )
-        out.files = out.files.filter((f) => !f.missing);
+      // A recovered copy can have a different safe name. Keep unrelated manual files.
+      if (m.files?.some((f) => !f.missing && !f.preview))
+        out.files = out.files.filter(
+          (f) =>
+            !f.missing ||
+            (before.files?.length > 1 &&
+              !f.preview &&
+              !m.files.some((n) => n.hash && n.hash.startsWith(expectedHash(f) || '-'))),
+        );
     }
     if (out.files?.length || out.body || out.kind) out.unknown = false;
     return out;
@@ -164,8 +174,24 @@
       throw Error('Cannot read ' + dir + '/messages.json. Check the file before updating.');
     return c;
   }
+  // Pre-0.3.5 filenames contain a prefix of the same block digest.
+  function expectedHash(f) {
+    if (f.hash != null) return /^[a-f0-9]{64}$/.test(f.hash) ? f.hash : 'invalid';
+    return (
+      f.path?.match(/^([a-f0-9]{16})-/)?.[1] || f.path?.match(/^file-([a-f0-9]{24})\./)?.[1] || ''
+    );
+  }
+  function fileLabel(f) {
+    const type = f.preview ? 'Preview' : 'Original';
+    if (f.damage) return type + ' · Corrupt';
+    if (f.missing) return type + ' · Missing';
+    return f.unverified ? type + ' · Unverified' : type;
+  }
   function status(m) {
+    if (m.files?.some((f) => f.damage === 'size')) return 'File size changed';
+    if (m.files?.some((f) => f.damage)) return 'File checksum mismatch';
     if (m.files?.some((f) => f.missing)) return 'File missing';
+    if (m.files?.some((f) => f.unverified)) return 'No saved checksum';
     if (m.unknown && !m.kind && !m.body && !m.files?.length) return 'Unsupported message';
     if (m.cut) return 'Shortened text';
     if (m.kind && !m.files?.length) {
@@ -174,6 +200,7 @@
       if (m.fileIssue === 'timeout' || m.fileIssue === 'retry-timeout') return 'Download timed out';
       if (m.fileIssue === 'row') return 'Message no longer visible';
       if (m.fileIssue === 'read') return 'Could not read file';
+      if (m.fileIssue === 'disabled') return 'Downloads turned off';
       return 'File unavailable';
     }
     if (m.files?.length && m.files.every((f) => f.preview)) return 'Web image';
@@ -235,6 +262,8 @@
     merge,
     newChat,
     validate,
+    expectedHash,
+    fileLabel,
     status,
     summary,
     aggregate,

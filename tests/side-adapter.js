@@ -3,6 +3,13 @@ window.showDirectoryPicker = () => navigator.storage.getDirectory();
 // Inspect the download entirely in memory so fixture checks don't write into Downloads.
 document.addEventListener('click', async (event) => {
   const link = event.target.closest('a[download]');
+  if (link?.download === 'ChatBindery-diagnostics.json') {
+    event.preventDefault();
+    const out = parent.document.querySelector('#out');
+    out.dataset.diagnostics = await (await fetch(link.href)).text();
+    out.textContent = link.download;
+    return;
+  }
   if (!link?.download.endsWith('.csv')) return;
   event.preventDefault();
   const bytes = new Uint8Array(await (await fetch(link.href)).arrayBuffer());

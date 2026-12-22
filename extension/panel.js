@@ -10,6 +10,7 @@
     busy = false,
     job,
     controller,
+    lastError,
     previousQuery = '',
     thread = '',
     tab = 'all',
@@ -26,7 +27,8 @@
   const warn = (message) => set(dialog.open ? '#problem' : '#alert', message);
   const paths = {
     chat: 'M4 18V5h16v12H9l-5 4zM8 10h8M8 13h4',
-    group: 'M3 20v-2c0-5 12-5 12 0v2M9 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8M16 5a3 3 0 0 1 0 6m1 3q5 0 5 6',
+    group:
+      'M3 20v-2c0-5 12-5 12 0v2M9 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8M16 5a3 3 0 0 1 0 6m1 3q5 0 5 6',
     file: 'M6 3h8l5 5v13H6zM14 3v6h5M9 13h6M9 16h4',
   };
   const icon = (k) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
@@ -43,11 +45,15 @@
     objectUrl = '';
   });
   const catchError = (err) => {
-    if (err.name !== 'AbortError') warn(err.message || String(err));
+    if (err.name !== 'AbortError') {
+      lastError = err;
+      warn(err.message || String(err));
+    }
   };
   async function locked(fn) {
     if (busy) return;
     busy = true;
+    lastError = null;
     set('#alert', '');
     progress('Opening folder…');
     $('#actions').hidden = true;
@@ -102,7 +108,8 @@
   $('#choose').onclick = () => (handle ? locked(() => attach(handle)) : choose());
   $('#other').onclick = $('#swap').onclick = choose;
   $('#refresh').onclick = () => locked(() => attach(handle));
-  $('#expand').onclick = () => chrome.tabs.create({ url: chrome.runtime.getURL('panel.html#reader') });
+  $('#expand').onclick = () =>
+    chrome.tabs.create({ url: chrome.runtime.getURL('panel.html#reader') });
   if (location.hash === '#reader') {
     $('#expand').hidden = true;
     document.body.classList.add('wide');
@@ -126,18 +133,22 @@
     if (!r) return;
     const announcements = r.announcements || [],
       manual = r.manual || [];
+    const unlisted = r.unlisted || [];
     const skipped = announcements.length + manual.length + r.skipped;
     const phone = r.results.filter((s) => s.coverage === 'Older history on phone');
-    const issue = r.errors.length || r.stopped;
+    const issue = r.errors.length || r.stopped || r.unresolved;
     $('#report').className = issue ? 'attention' : '';
     $('#last').textContent = [
       r.stopped && 'Stopped',
-      (r.saved || !r.unchanged) && r.saved + ' saved',
+      r.retry && r.recovered + ' recovered',
+      r.retry && r.unresolved && r.unresolved + ' unresolved',
+      !r.retry && (r.saved || !r.unchanged) && r.saved + ' saved',
       r.unchanged && r.unchanged + ' unchanged',
-      (r.added || !r.unchanged) && count(r.added, 'new message'),
-      r.downloaded && count(r.downloaded, 'file'),
+      !r.retry && (r.added || !r.unchanged) && count(r.added, 'new message'),
+      !r.retry && r.downloaded && count(r.downloaded, 'file'),
       r.failed && r.failed + ' failed',
       skipped && skipped + ' skipped',
+      unlisted.length && count(unlisted.length, 'chat') + ' unavailable',
       issue && !r.failed && !r.stopped && 'Review',
       phone.length && phone.length + ' partial',
     ]
@@ -155,6 +166,9 @@
     }
     for (const name of announcements) add('Announcements skipped', name);
     for (const name of manual) add('Manually skipped', name);
+    for (const name of unlisted) add('Absent from the WhatsApp chat list', name);
+    for (const key of Object.keys(A.reasons))
+      if (key !== 'unlisted' && r.causes?.[key]) add(r.causes[key] + ' · ' + A.reasons[key]);
     for (const c of phone) add('Older history on phone', c.name);
     for (const c of r.results)
       if (c.warnings) add('Missing or incomplete messages', c.name + ' (' + c.warnings + ')');
@@ -182,6 +196,7 @@
     $('#connect').hidden = !!store;
     $('#ready').hidden = $('#library').hidden = $('#import').hidden = $('#export').hidden = !store;
     if (!store) {
+      $('#folderLog').hidden = !lastError;
       $('#choose').textContent = handle ? 'Reconnect folder' : 'Choose folder';
       $('#other').hidden = !handle;
       if (handle) $('#intro').textContent = handle.name + ' · Allow access to reopen your archive.';
@@ -191,6 +206,9 @@
       .filter(Boolean)
       .join(' / ');
     const selected = !!store.options.exclude.length;
+    $('#resume').hidden = !store.resume;
+    $('#resume').textContent = store.resume?.mode === 'retry' ? 'Resume retry' : 'Resume backup';
+    $('#backup').className = store.resume ? 'link secondary' : 'primary';
     $('#backup').textContent = store.chats.some((c) => c.source === 'web')
       ? selected
         ? 'Update selected'
@@ -198,6 +216,7 @@
       : selected
         ? 'Back up selected'
         : 'Back up all';
+    if (store.resume) $('#backup').textContent = 'Start new';
     const s = A.aggregate(store.chats);
     $('#counts').innerHTML =
       ['chat', 'message', 'file']
@@ -220,6 +239,117 @@
     render();
   }
   const filters = () => ({ tab, thread, query: $('#query').value, order: $('#sort').value });
+  function download(blob, name) {
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    link.href = url;
+    link.download = name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  function health() {
+    const log = A.diagnostics(store, lastError);
+    const { counts, issues, lastVerification: v } = log;
+    const rows = [
+      ['Original files', counts.originals],
+      ['Preview files', counts.previews],
+      ['Missing from disk', counts.missing],
+      ['Corrupt', counts.corrupt],
+      ['Not downloaded', counts.unsaved],
+    ];
+    if (counts.unverified) rows.push(['Without checksum', counts.unverified]);
+    if (counts.viewOnce) rows.push(['View once · skipped', counts.viewOnce]);
+    const reasons = (label, codes) =>
+      Object.keys(codes).length
+        ? '<details><summary>' +
+          label +
+          '</summary>' +
+          Object.entries(codes)
+            .map(([key, n]) => '<small>' + num(n) + ' · ' + e(A.reasons[key]) + '</small>')
+            .join('') +
+          '</details>'
+        : '';
+    const checked = v
+      ? 'Last check · ' +
+        A.displayDate(A.localTime(store.verification.ended)) +
+        ' · ' +
+        num(v.verified) +
+        ' of ' +
+        num(v.checked) +
+        ' files verified'
+      : 'Verify saved files offline. Previews may be smaller than the originals.';
+    modal(
+      'Check files',
+      '<dl class="health-grid">' +
+        rows.map(([label, n]) => '<dt>' + label + '</dt><dd>' + num(n) + '</dd>').join('') +
+        '</dl><small id="verified">' +
+        e(checked) +
+        (v
+          ? '<br>' +
+            count(v.transcripts, 'transcript') +
+            ' verified' +
+            (v.legacyTranscripts ? ' · ' + v.legacyTranscripts + ' checksums added' : '')
+          : '') +
+        '</small>' +
+        (store.damaged.size
+          ? '<p class="warn">Restore messages.json for these chats before updating.</p>' +
+            store.chats
+              .filter((c) => store.damaged.has(c.key))
+              .map((c) => '<small dir="auto">' + e(c.dir) + '</small>')
+              .join('')
+          : '') +
+        '<button class="primary" id="verify">Verify files</button>' +
+        reasons('Archive issues', issues) +
+        reasons('Last run', log.lastRun.causes) +
+        (counts.previewOnly
+          ? '<label class="check"><input id="previews" type="checkbox">Try originals for messages with previews</label>'
+          : '') +
+        '<button class="bordered" id="retry">Retry missing files</button>' +
+        '<small id="retryHint"></small>' +
+        '<button class="link" id="diagnostics">Download diagnostics</button>' +
+        '<small>No names, messages, file paths or IDs.</small>',
+    );
+    const refresh = () => {
+      const n = counts.retry + ($('#previews')?.checked ? counts.previewOnly : 0);
+      const reader = location.hash === '#reader';
+      $('#retry').disabled = reader || !n || !store.options.files;
+      $('#retryHint').textContent = reader
+        ? 'Use the side panel on WhatsApp Web to retry files.'
+        : !store.options.files
+          ? 'Turn on downloads in Backup options.'
+          : n
+            ? count(n, 'message') + ' in the archive. Skips excluded chats and chats absent from Web.'
+            : 'No missing files to retry on WhatsApp Web.';
+    };
+    refresh();
+    if ($('#previews')) $('#previews').onchange = refresh;
+    $('#verify').onclick = verify;
+    $('#retry').onclick = () =>
+      start(false, null, { retry: true, previews: !!$('#previews')?.checked });
+    $('#diagnostics').onclick = () => downloadLog(log);
+  }
+  function downloadLog(log) {
+    download(
+      new Blob([JSON.stringify(log, null, 2) + '\n'], { type: 'application/json' }),
+      'ChatBindery-diagnostics.json',
+    );
+  }
+  $('#folderLog').onclick = () => downloadLog(A.diagnostics(null, lastError));
+  $('#health').onclick = health;
+  async function verify() {
+    dialog.close();
+    await locked(async () => {
+      controller = new AbortController();
+      const { signal } = controller;
+      $('#stop').hidden = $('#stop').disabled = false;
+      await access(handle);
+      await store.load(signal);
+      await store.verify(progress, signal);
+      health();
+    });
+  }
   async function saveObsidian() {
     dialog.close();
     await locked(async () => {
@@ -306,14 +436,10 @@
     refresh();
     $('#download').onclick = () => {
       if ($('#format').value === 'obsidian') return saveObsidian();
-      const link = document.createElement('a');
-      const url = URL.createObjectURL(A.csvFile(rows, kind));
-      link.href = url;
-      link.download = 'ChatBindery-' + kind + '-' + A.localTime(Date.now()).slice(0, 10) + '.csv';
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      download(
+        A.csvFile(rows, kind),
+        'ChatBindery-' + kind + '-' + A.localTime(Date.now()).slice(0, 10) + '.csv',
+      );
       dialog.close();
     };
   }
@@ -336,7 +462,8 @@
       ? `<button class="link" data-back>← Back</button><div class="title"><b dir="auto">${e(c.name)}</b><button class="link" data-add data-lock ${busy ? 'disabled' : ''}>Add files</button></div><small>${e(c.coverage)}</small>`
       : '';
     const contacts = !c && tab === 'contacts';
-    const overview = !c && (contacts || (['all', 'group'].includes(tab) && !A.fold($('#query').value)));
+    const overview =
+      !c && (contacts || (['all', 'group'].includes(tab) && !A.fold($('#query').value)));
     const most = $('#sort option[value=most]');
     const least = $('#sort option[value=least]');
     least.hidden = !overview;
@@ -388,7 +515,7 @@
       const files = (m.files || [])
         .map(
           (f, j) =>
-            `<button class="link" data-file="${item.key}:${i}:${j}" ${f.missing ? 'disabled' : ''}>${e(f.name)} · ${A.bytes(f.size)}</button>`,
+            `<button class="link" data-file="${item.key}:${i}:${j}" ${f.missing ? 'disabled' : ''}>${e(f.name)} · ${A.fileLabel(f)}${f.missing ? '' : ' · ' + A.bytes(f.size)}</button>`,
         )
         .join('');
       const old = m.previous?.length
@@ -400,7 +527,13 @@
       const label = c
         ? '<b dir="auto">' + e(who || 'Unknown sender') + '</b>'
         : `<button class="link" dir="auto" data-key="${item.key}">${e(item.name)}</button>${who && who !== item.name ? '<b dir="auto">' + e(who) + '</b>' : ''}`;
-      return `<article class="entry"><div class="byline">${label}${when(at)}</div>${m.body ? '<p dir="auto">' + e(m.body) + '</p>' : ''}${old}${files}${issue ? '<small class="' + (issue === 'Web image' ? '' : 'warn') + '">' + e([m.kind, m.name, issue].filter(Boolean).join(' · ')) + '</small>' : ''}${attach}</article>`;
+      const warning =
+        issue && issue !== 'Web image'
+          ? '<small class="warn">' +
+            e(files ? issue : [m.kind, m.name, issue].filter(Boolean).join(' · ')) +
+            '</small>'
+          : '';
+      return `<article class="entry"><div class="byline">${label}${when(at)}</div>${m.body ? '<p dir="auto">' + e(m.body) + '</p>' : ''}${old}${files}${warning}${attach}</article>`;
     });
     $('#results').innerHTML =
       html.join('') ||
@@ -483,6 +616,12 @@
     }
   }
   async function start(rescan, opts, scope = null) {
+    if (
+      store.resume &&
+      !['resume', 'pick', 'defaults'].includes(scope) &&
+      !confirm('Replace the interrupted queue? Saved messages and files stay in the folder.')
+    )
+      return;
     if (busy || !(await webAccess())) return;
     if (dialog.open) dialog.close();
     await locked(async () => {
@@ -520,6 +659,7 @@
     });
   }
   $('#backup').onclick = () => start(false);
+  $('#resume').onclick = () => start(false, null, 'resume');
   $('#current').onclick = () => start(false, null, 'current');
   $('#pickChats').onclick = () => start(false, null, 'pick');
   $('#skip').onclick = () => {
@@ -635,7 +775,9 @@
       rows.forEach((t) => skip.delete(A.choice(t)));
       for (const t of rows)
         if (
-          store.chats.some((c) => c.source === 'web' && c.name === t.name && c.renderedRows !== false)
+          store.chats.some(
+            (c) => c.source === 'web' && c.name === t.name && c.renderedRows !== false,
+          )
         )
           skip.add(A.choice(t));
       paintChoices();

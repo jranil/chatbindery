@@ -1171,7 +1171,46 @@
       phone: /older messages|روی تلفن|پیام‌های قدیمی‌تر/i.test(banner),
       pos: Math.round(position(p)),
       height: p.scrollHeight,
+      distance: Math.round(p.scrollHeight - p.clientHeight - position(p)),
     };
+  }
+  // A pixel offset is only a hint. Resume only if a recorded message ID
+  // actually renders. On failure restore the current page before scanning on.
+  async function checkpoint({ anchors, distance }) {
+    const token = turn;
+    await guard(token);
+    const ids = new Set(anchors);
+    const p = panel();
+    const bottom = () => p.scrollHeight - p.clientHeight;
+    const start = bottom() - position(p);
+    const anchor = () => messageRows(p).find((el) => ids.has(el.dataset.id));
+    let moved = false;
+    for (let n = 0; n < 12; n++) {
+      const row = anchor();
+      if (row) {
+        seek(p, position(p) + row.getBoundingClientRect().top - p.getBoundingClientRect().top);
+        moved = true;
+        await sleep(250);
+        await guard(token);
+        const snap = await page('retry');
+        if (snap.data.some((m) => ids.has(m.id))) return snap;
+        break;
+      }
+      if (!Number.isFinite(distance) || distance <= start) break;
+      const height = bottom();
+      seek(p, height - distance);
+      moved = true;
+      await sleep(330);
+      await guard(token);
+      if (panel() !== p) throw Error('Chat view changed. Retry this chat.');
+      if (!anchor() && height === bottom()) break;
+    }
+    if (moved) {
+      seek(p, bottom() - start);
+      await sleep(350);
+      await guard(token);
+    }
+    return null;
   }
   async function chunk({ id, offset }) {
     await guard();
@@ -1202,6 +1241,7 @@
     selected,
     open,
     page,
+    checkpoint,
     download,
     chunk,
     profile,

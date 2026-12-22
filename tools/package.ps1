@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $source = Join-Path $root 'extension'
 $files = @('manifest.json','worker.js','panel.html','panel.css','panel.js','format.js','model.js',
-  'store.js','obsidian.js','reader.js','backup.js','html.js','library.js','privacy.html','icon16.png','icon32.png','icon48.png','icon128.png','README.md')
+  'store.js','health.js','obsidian.js','reader.js','backup.js','html.js','library.js','privacy.html','icon16.png','icon32.png','icon48.png','icon128.png','README.md')
 $dist = Join-Path $root 'dist'
 $dest = Join-Path $dist 'ChatBindery.zip'
 foreach ($file in $files) {

@@ -8,6 +8,7 @@
     <link rel="icon" href="icon32.png" />
     <script defer src="format.js"></script>
     <script defer src="model.js"></script>
+    <script defer src="health.js"></script>
     <script defer src="library.js"></script>
     <script defer src="html.js"></script>
     <script defer src="store.js"></script>
@@ -51,6 +52,7 @@
         </p>
         <button id="choose" class="primary" data-lock>Choose folder</button>
         <button id="other" class="link" data-lock hidden>Use another folder</button>
+        <button id="folderLog" class="link" data-lock hidden>Download diagnostics</button>
         <small
           >Use a private folder for each account.
           <a href="privacy.html" target="_blank" rel="noopener">Privacy</a></small
@@ -67,6 +69,7 @@
         </div>
         <div id="actions">
           <div class="bar">
+            <button id="resume" class="primary" data-lock hidden>Resume backup</button>
             <button id="backup" class="primary" data-lock>Back up all</button>
             <button
               id="options"
@@ -105,7 +108,10 @@
       </section>
       <p role="alert" id="alert" hidden></p>
       <section id="library" hidden>
-        <div class="counts" id="counts"></div>
+        <div class="counts">
+          <div id="counts"></div>
+          <button id="health" class="link move" data-lock>Check files</button>
+        </div>
         <label class="search"
           ><svg viewBox="0 0 24 24">
             <circle cx="10" cy="10" r="6.8" />

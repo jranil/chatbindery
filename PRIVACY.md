@@ -1,6 +1,6 @@
 # ChatBindery privacy policy
 
-Effective 2026-12-16
+Effective 2026-12-22
 
 ## What ChatBindery reads
 
@@ -13,6 +13,8 @@ Local imports read the files you select. Import, search and export work without 
 ## Where data goes
 
 ChatBindery writes unencrypted HTML, JSON, files, preferences and run reports to your chosen folder. Chrome remembers its folder handle. CSV exports go to your browser’s download location. Obsidian export writes Markdown and copies of available attachments inside the archive.
+
+Local checkpoints contain chat names and message IDs. File and transcript checksums stay in the archive. **Download diagnostics** saves the extension version, run settings, counts, error codes and explanations to your download location. It omits names, messages, identifiers, timestamps, paths and checksums. Nothing is sent automatically.
 
 The developer receives no chat data. ChatBindery has no analytics, advertising or upload service. It does not sell or share data with third parties. WhatsApp Web connects to its own service. Other users and sync tools with folder access can read or copy your files.
 

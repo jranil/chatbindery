@@ -21,6 +21,9 @@ Obsidian/
 *.dayfile
 messages.json
 last-run.json
+resume.json
+verification.json
+ChatBindery-diagnostics.json
 dayfile.json
 contacts.json
 _chat.txt

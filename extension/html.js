@@ -14,7 +14,7 @@
     return `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; media-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>${esc(title)} · ChatBindery</title><style>${style}</style><header><nav>${links}</nav><b>ChatBindery</b><h1 dir="auto">${esc(title)}</h1><small>${esc(info)}</small><div class="tools"><input type="search" id="q" aria-label="Search" placeholder="Search messages, people and files" dir="auto"><select id="order" aria-label="Sort results"><option value="new">Newest first</option><option value="old">Oldest first</option><option value="az">Name A–Z</option><option value="za">Name Z–A</option></select></div></header><div id="results"></div><main>${content}</main><script>const clean=${A.clean.toString()},digits=${A.digits.toString()},fold=${A.fold.toString()},sortRows=${A.sortRows.toString()};${script}</script></html>`;
   }
   function media(f) {
-    if (f.missing) return '<small class="issue">Missing · ' + esc(f.name) + '</small>';
+    if (f.missing) return '<small class="issue">' + A.fileLabel(f) + ' · ' + esc(f.name) + '</small>';
     const url = 'files/' + enc(f.path),
       ext = f.path.split('.').pop().toLowerCase(),
       audio = ['voice', 'audio'].includes(f.kind) || f.mime?.startsWith('audio/');
@@ -25,7 +25,7 @@
       preview = `<video controls preload="none" src="${url}"></video>`;
     else if (audio || /^(ogg|opus|wav|mp3|m4a|oga|aac|flac|webm)$/.test(ext))
       preview = `<audio controls preload="none" src="${url}"></audio>`;
-    return `<div>${preview}<a download href="${url}" dir="auto">${esc(f.name)}</a> <small>${A.bytes(f.size)}${f.preview ? ' · Web image' : ''}</small></div>`;
+    return `<div>${preview}<a download href="${url}" dir="auto">${esc(f.name)}</a> <small>${A.fileLabel(f)} · ${A.bytes(f.size)}</small></div>`;
   }
   // This code runs only in a self-contained file the user opens offline.
   function browse(data) {

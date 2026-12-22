@@ -1,68 +1,107 @@
-# ChatBindery 0.3.5
+# ChatBindery 0.3.5 — WhatsApp backup and export guide
 
-Save WhatsApp conversations on your computer. The archive works offline.
+Save conversations from WhatsApp Web or [import a chat from your phone](#import-a-whatsapp-chat-from-your-phone). Both methods create a searchable folder on your computer.
 
-## Install or update
+## Install ChatBindery
 
-1. Unzip `ChatBindery.zip` into a permanent folder.
-2. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select the folder containing `manifest.json`.
-3. Open ChatBindery from the toolbar. Choose a private, local backup folder for one account.
+1. Extract [ChatBindery.zip](https://github.com/jranil/chatbindery/releases/latest/download/ChatBindery.zip) into a permanent folder.
+2. In Chrome 116 or later, open `chrome://extensions`, enable **Developer mode** and click **Load unpacked**.
+3. Select the folder containing `manifest.json`. For a source checkout, select `extension/`.
+4. Open ChatBindery from the toolbar. Choose a separate, private backup folder for each account.
 
-For updates, replace the extension files in the same folder. Close the panel, click **Reload** in Chrome and reconnect your existing backup folder. Older **Dayfile Archive** folders still work. Use **Backup options → Rebuild offline HTML** to refresh older pages.
+## Update ChatBindery
 
-## Back up
+Close the side panel and any ChatBindery tabs. Extract the new ZIP over the **extension folder**. Leave the backup folder in place. Click **Reload** on `chrome://extensions`, reopen ChatBindery and reconnect your archive.
 
-Open WhatsApp Web and keep it visible. Switching tabs pauses the backup. **Stop** saves progress. **Skip chat** moves on.
+Older `Dayfile Archive` folders still work. Run **Check files → Verify files** to record checksums. Use **Backup options → Rebuild offline HTML** to refresh older pages.
+
+## Back up chats from WhatsApp Web
+
+Open [WhatsApp Web](https://web.whatsapp.com/) and select **Chats → All**. Switching tabs pauses the scan. Opening chats can send read receipts. WhatsApp may restrict automated access.
 
 | Action | What it saves |
 | --- | --- |
-| Back up open chat | The conversation on screen, including retries for missing files |
-| Choose chats | Your selection for this run |
-| Back up all | Chats and groups in **Chats → All** and available archived chats |
-| Update backup | New messages, visible edits and available files in your default selection |
+| **Back up open chat** | The conversation on screen, including retries for missing files |
+| **Choose chats** | Your selection for one run |
+| **Back up all** | The current chat list and available archived chats |
+| **Update backup** | New messages, visible edits and available files. Earlier messages stay in the archive. |
 
-Set **Default chats** under **Backup options**. ChatBindery skips recognized announcement groups by default. It may briefly open one to check its header.
+Use **Backup options → Default chats** to exclude conversations. ChatBindery skips recognized announcement groups by default. It may open one briefly to check the header.
 
-The first update records a fingerprint of the dated preview. Later updates can skip complete chats with matching previews. Unread chats and recent or unclear previews still get checked. Use **Choose chats** to check specific conversations or **Rescan older messages and files** to check earlier history.
+Media downloads and phone number lookup are on by default. Numbers come from visible contact details in direct chats. Set **WhatsApp date order** for ambiguous input dates.
 
-**Import from a phone** — Use WhatsApp’s **Export chat**. Include media if needed. Click **Import chat export** in ChatBindery and choose the ZIP or the text file and attachments together. Confirm the name, group setting and date order. Use the same name and group setting to update a phone import. Phone imports stay separate from web backups.
+Updates check unread chats first and can skip chats with unchanged previews. Choose **Rescan older messages and files** to check earlier history.
 
-## Resume
+### Resume an interrupted backup
 
-Reopen the same archive and WhatsApp account. Select **Chats → All**, or reopen the original chat for a single-chat backup. Choose **Resume backup** or **Resume retry**. **Start new** replaces the queue and keeps the saved history.
+**Stop** saves progress. **Skip chat** moves on. Reopen the same account and archive, then choose **Resume backup** or **Resume retry**. For a single-chat backup, reopen the original chat first.
 
-ChatBindery records completed chats in `resume.json`. During a long scan it saves progress every 10 pages or 8 downloads and when you stop. On resume it checks recent messages, then looks for the saved message IDs. If WhatsApp has moved or removed them, it scans overlapping pages again. A crash can leave work since the last checkpoint to repeat.
+During long scans, ChatBindery saves progress every 10 pages or 8 downloads. It checks new messages before returning to the saved position. If the saved message IDs have disappeared, it scans those pages again. **Start new** replaces the queue and keeps your history.
 
-## Read and verify
+## Import a WhatsApp chat from your phone
 
-Open `ChatBindery Archive/index.html` to search offline. Each conversation has its own HTML page, `messages.json` and a `files/` folder for saved attachments. Copy the whole archive to move it.
+1. In WhatsApp, use **Export chat**. Include media if needed.
+2. Transfer the ZIP to your computer. In ChatBindery, click **Import chat export**. Select the ZIP or the text file and attachments together.
+3. Confirm the name, group setting and date order. Click **Import**.
 
-Messages appear newest first. Dates use `YYYY-MM-DD`. Use **WhatsApp date order** for ambiguous input dates. **Contact info** can supply a visible phone number for direct chats. Turn it off in **Backup options** or rescan to refresh numbers.
+Reuse the name and group setting to update a phone import. Imports stay separate from web backups.
 
-**Download media and files** is on by default. ChatBindery waits for WhatsApp to fetch a document before saving it. Updates retry older document timeouts once. To retry a specific chat, open it and choose **Back up open chat**. Files already saved are skipped.
+For a test, import the [sample chat ZIP](https://github.com/jranil/chatbindery/raw/refs/heads/main/tests/WhatsApp%20Chat%20with%20Test.zip) using **Day / Month / Year**. Expect three messages, two files and one missing attachment.
 
-### Check files
+## Search the HTML archive
 
-- **Verify files** works offline. It reads saved attachments and checks sizes and content against recorded checksums. It also checks each transcript. A damaged transcript needs a trusted copy of `messages.json` before updates can continue for that chat.
-- **Original** means a downloaded file or a file you supplied. **Preview** means an image displayed by WhatsApp Web. **Missing from disk** means a saved file is gone. **Corrupt** means the size or checksum changed. **Not downloaded** counts messages with no saved attachment.
-- Older attachments use the checksum prefix in the filename. A match records the full checksum. **Unverified** means there is no reference checksum. The first check of an older transcript records a baseline for future checks.
-- **Retry missing files** opens affected chats on WhatsApp Web. Default exclusions and the announcement setting apply. Chats absent from the current list stay in your archive. Enable **Try originals** to include previews. Several messages can share one preview file. A repaired file uses a separate path if the damaged file still exists.
-- **Download diagnostics** exports counts, error codes and explanations to `ChatBindery-diagnostics.json`. Share only that file. Local `last-run.json`, `resume.json` and transcripts can identify chats.
+Open `ChatBindery Archive/index.html` in a browser. Search for a sender, phrase or filename. Each chat has a separate HTML page with links to saved files. Messages appear newest first. Dates use `YYYY-MM-DD`.
 
-Check **Gaps** before clearing WhatsApp. Use **Attach file** for a local copy. Verification cannot tell whether WhatsApp omitted messages or media. Phone imports, manual files and view-once messages are excluded from automatic retries.
+To move a backup, copy the entire folder so the links keep working.
 
-## CSV
+## Read the JSON files
 
-Choose **Export → CSV**. Select messages, contacts or contacts with phone numbers. Open a chat or search first to export matching results. CSV uses UTF-8 and includes all matching rows.
+| File | Contents |
+| --- | --- |
+| `index.json` | Chat list, folder paths and totals |
+| `contacts.json` | Names, available phone numbers, last activity and conversations |
+| `Chats/…/messages.json` | Direct messages, dates, senders and file references |
+| `Groups/…/messages.json` | Group messages and available sender names |
 
-## Obsidian
+Attachments sit in `files/` beside each transcript. Edit a copy to avoid checksum errors.
 
-1. Choose **Export → Obsidian folder** and click **Export Obsidian folder**. This exports the entire saved archive, including local file copies.
-2. In Obsidian, use **Open folder as vault** and select `ChatBindery Archive/Obsidian`. You can also copy that whole folder into another vault.
-3. Open `ChatBindery.md`. Follow links to **Chats**, **Groups** and `Contacts.md`. Notes are grouped by date. Media and documents link to `Attachments/`.
+## Export WhatsApp messages and contacts to CSV
 
-Export again after updating the backup. Generated notes refresh in place. If you edit a note, ChatBindery keeps it and reports its path. Rename it to generate a fresh copy. Copies in another vault need to be copied again. Keep the hidden `.chatbindery.json` marker in the original export folder.
+Choose **Export → CSV**. Select **All messages**, **All contacts** or **Contacts with phone numbers**, then click **Download CSV**.
 
-## Privacy and limits
+For one chat or filtered results, open the chat or search first, then choose that view under **Include**. CSV files use UTF-8. Message rows include file paths and attachment status.
 
-Anyone with folder access can read the files. Vault sync can upload copies. Opening chats may send read receipts. WhatsApp may restrict automated access. Clearing WhatsApp leaves your archive intact. ChatBindery cannot restore chats into WhatsApp. See [Privacy](privacy.html).
+## Open WhatsApp chats in Obsidian
+
+1. Choose **Export → Obsidian folder → Export Obsidian folder** to export the whole archive.
+2. In Obsidian, use **Open folder as vault** and select `ChatBindery Archive/Obsidian`. You can also copy the folder into an existing vault.
+3. Open `ChatBindery.md`. Each conversation has a Markdown note organized by date. `Contacts.md` links to chats. `Attachments/` holds the media.
+
+Export again to refresh the notes. ChatBindery preserves edited notes and lists their paths. Rename an edited note to generate a fresh copy. Keep `.chatbindery.json` in the original export folder. If you use a separate vault, copy the updated folder there again.
+
+## Check files before clearing WhatsApp
+
+Review **Gaps**, your oldest messages and important files. WhatsApp Web may omit history or offer only previews. You cannot restore this archive into WhatsApp.
+
+**Check files → Verify files** checks saved attachments and transcripts offline. Verification cannot detect messages that WhatsApp never showed.
+
+| Status | Meaning |
+| --- | --- |
+| Original | A downloaded file or a file you supplied |
+| Preview | An image from WhatsApp Web, possibly at lower resolution |
+| Not downloaded | A message has no saved attachment |
+| Missing from disk | A previously saved file is absent |
+| Corrupt | The file size or checksum changed |
+| Unverified | No reference checksum is available |
+
+For older attachments, ChatBindery checks the checksum prefix in the filename before recording the full checksum. The first check of an older transcript establishes a baseline. If a transcript fails verification, restore its `messages.json` from a trusted copy before updating.
+
+**Retry missing files** checks affected chats still on WhatsApp Web. Your exclusions apply. Select **Try originals for messages with previews** to request full files. Repairs keep damaged copies on disk.
+
+Use **Attach file** for a local copy. Automatic retries skip phone imports, manual files and view-once messages.
+
+## Privacy and diagnostics
+
+Anyone with folder access can read this unencrypted archive. Cloud or vault sync can upload copies. See the [privacy policy](https://github.com/jranil/chatbindery/blob/main/PRIVACY.md).
+
+**Check files → Download diagnostics** saves counts, error codes and explanations. Review the report before sharing. Keep `last-run.json`, `resume.json`, transcripts and attachments private.

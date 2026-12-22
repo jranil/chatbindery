@@ -615,7 +615,7 @@ img.preview {
   }
   .wide .location {
     float: right;
-    margin-top: 3px;
+    margin: 3px 0 0 20px;
     max-width: 51%;
   }
   .wide .counts {

@@ -2,15 +2,17 @@
 
 ## Summary
 
-Back up WhatsApp Web chats and files locally. Search offline, read HTML transcripts and export to CSV or Obsidian.
+Back up WhatsApp chats and media locally. Search offline and export to HTML, JSON, CSV or Markdown for Obsidian.
 
 ## Store description
 
-Save the open WhatsApp chat, selected conversations or your full chat list to a folder on your computer. You can also import a chat ZIP from your phone.
+Back up one WhatsApp conversation, selected groups or the chats available on WhatsApp Web. You can also import a chat ZIP from your phone.
 
-Search messages, senders and filenames offline. Open HTML transcripts and play saved recordings. Each chat includes JSON and available attachments, including photos, audio, videos and documents.
+Search messages, senders and filenames offline. Open HTML transcripts in a browser and play saved recordings. Each conversation has a JSON transcript and a local folder for available photos, voice notes, videos, PDFs and other documents.
 
-Export messages and contacts to UTF-8 CSV. Export the archive to an Obsidian folder with linked notes, contacts and local media. Updates keep earlier messages and can skip unchanged conversations.
+Export messages or contacts to UTF-8 CSV. Open your archive in Obsidian as linked Markdown notes with local attachments.
+
+Updates keep earlier messages. Resume interrupted backups, check saved files for damage and retry missing downloads.
 
 ChatBindery is free. No ads or tracking. Your archive is unencrypted and stays on your computer unless you share or sync it.
 

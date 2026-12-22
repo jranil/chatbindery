@@ -26,4 +26,4 @@ Removing the extension clears the saved folder handle. Removing the extension or
 
 ChatBindery’s use of information received from Chrome APIs complies with the Chrome Web Store User Data Policy, including the Limited Use requirements.
 
-For privacy questions, use the repository’s private reporting channel. Do not send chats, names, files or run reports.
+For privacy concerns, follow the [private reporting instructions](SECURITY.md). Keep chats, names, files and run reports private.

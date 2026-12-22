@@ -241,6 +241,98 @@ async function checkNotes(page, samples) {
   }
   console.log('PASS · Voice and video notes match source bytes and play in the offline file');
 }
+// A cold document first loads into WhatsApp. The button has no Download
+// label while the spinner is present and can cancel the transfer if pressed.
+function documents() {
+  const pane = document.querySelector('[data-testid=conversation-panel-messages]');
+  pane.replaceChildren();
+  for (const [id, name, delay, automatic] of [
+    ['jpeg', 'Camera.JPG.jpeg', 320, false],
+    ['heic', 'Camera.HEIC', 6900, false],
+    ['auto', 'Plans.pdf', 180, true],
+    ['card', 'Group.JPG.jpeg', 0, false],
+    ['inert', 'Group.HEIC', 0, false],
+    ['photo', 'WhatsApp Image 2026-03-10 at 12.00.00.jpeg', 0, false],
+  ]) {
+    const row = document.createElement('div');
+    row.dataset.id = id;
+    pane.append(row);
+    const save = () => {
+      console.log('download:' + id);
+      const link = document.createElement('a');
+      link.download = name;
+      link.href = URL.createObjectURL(new Blob([id, new Uint8Array(900000), name]));
+      link.click();
+      URL.revokeObjectURL(link.href);
+    };
+    const render = (ready) => {
+      const button = document.createElement('div');
+      button.role = 'button';
+      button.title = 'Download "' + name + '"';
+      const marker = id === 'inert' ? 'document-thumb' : 'document-thumb-details';
+      button.innerHTML = '<div data-testid="' + marker + '"><span>' + name + '</span></div>';
+      row.replaceChildren(button);
+      button.onclick = () => {
+        if (id === 'card') throw Error('Should prefer the message menu on document cards');
+        if (id === 'inert') return;
+        if (ready) return save();
+        console.log('download:load-' + id);
+        button.removeAttribute('title');
+        button.innerHTML += '<span data-testid="loading-spinner"><svg role="status"></svg></span>';
+        button.onclick = () => {
+          throw Error('Cancelled an active transfer');
+        };
+        setTimeout(() => {
+          render(true);
+          if (automatic) setTimeout(save, 60);
+        }, delay);
+      };
+    };
+    if (id === 'card' || id === 'inert' || id === 'photo') {
+      row.oncontextmenu = (event) => {
+        event.preventDefault();
+        const item = document.createElement('button');
+        item.role = 'menuitem';
+        item.textContent = 'Download';
+        item.onclick = () => {
+          item.remove();
+          save();
+        };
+        document.body.append(item);
+      };
+    }
+    if (id === 'photo')
+      row.innerHTML = '<div data-testid="msg-container"><div data-testid="image-thumb">Photo</div></div>';
+    else render(false);
+  }
+}
+async function checkDocuments(page) {
+  await page.evaluate(async () => {
+    const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('ChatBindery Archive');
+    const read = async (dir, name) => (await dir.getFileHandle(name)).getFile();
+    const index = JSON.parse(await (await read(root, 'index.json')).text());
+    let chat = root;
+    for (const p of index.chats.find((c) => c.name === 'Ada').dir.split('/'))
+      chat = await chat.getDirectoryHandle(p);
+    const messages = JSON.parse(await (await read(chat, 'messages.json')).text()).messages;
+    const files = await chat.getDirectoryHandle('files');
+    const html = await (await read(chat, 'index.html')).text();
+    for (const id of ['jpeg', 'heic', 'auto', 'card', 'inert', 'photo']) {
+      const msg = messages.find((m) => m.id === id);
+      if (msg?.files?.length !== 1 || msg.fileIssue) throw Error(id + ': ' + msg?.fileIssue);
+      const [meta] = msg.files;
+      const file = await read(files, meta.path);
+      if (
+        meta.name !== msg.name ||
+        !html.includes('files/' + encodeURIComponent(meta.path)) ||
+        file.size !== 900000 + id.length + msg.name.length ||
+        (await file.slice(0, id.length).text()) !== id ||
+        (await file.slice(-msg.name.length).text()) !== msg.name
+      )
+        throw Error('Document mismatch: ' + id);
+    }
+  });
+}
 async function run() {
   const server = spawn(process.execPath, ['tools/serve.cjs', '41812', '--tests'], {
     cwd: path.join(__dirname, '..'),
@@ -341,6 +433,18 @@ async function run() {
     await done();
     assert.deepEqual(clicks.slice(5), ['voice1', 'clip1', 'doc1']);
     await checkNotes(page, samples);
+    await page.evaluate(documents);
+    await click('Back up open chat');
+    await done();
+    await checkDocuments(page);
+    const expected = [
+      'load-jpeg', 'jpeg', 'load-heic', 'heic', 'load-auto', 'auto', 'card', 'inert', 'photo',
+    ];
+    assert.deepEqual(clicks.slice(8), expected);
+    await click('Back up open chat');
+    await done();
+    assert.deepEqual(clicks.slice(8), expected);
+    console.log('PASS · Two-stage documents, slow progress, automatic save and repeat backup');
     await click('Backup options');
     await click('Default chats');
     await button('Save selection · 4 / 4').waitFor({ timeout: 10000 });

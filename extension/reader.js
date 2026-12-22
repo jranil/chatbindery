@@ -675,6 +675,11 @@
     '[data-testid*=view-once],[data-icon*=view-once],[data-icon*=viewonce],[data-testid*=viewonce],[aria-label^="View once" i],[title^="View once" i],[data-testid*=view_once],[data-icon*=ptt-once],[aria-label*="فقط یک بار"],[aria-label*="یک‌بار مشاهده"]';
   const downloadName = (el) =>
     tidy(el?.getAttribute('aria-label') || el?.getAttribute('title') || text(el));
+  const loading = (row) =>
+    !!match(
+      '[role=progressbar],[data-testid*=progress],[data-icon*=cancel],[data-testid*=downloading],[data-testid=loading-spinner]',
+      row,
+    );
   function downloadControl(d) {
     return all(downloadIcons + ',button,[role=button]', d).find((el) => {
       if (
@@ -780,7 +785,7 @@
     return {
       kind,
       name,
-      downloadable: !!control || ['voice', 'audio', 'video', 'document'].includes(kind),
+      downloadable: !!control || ['voice', 'audio', 'video', 'document', 'photo'].includes(kind),
     };
   }
 
@@ -876,6 +881,10 @@
   // associate unrelated downloads (including another message's link) by type alone.
   function matchesFile(info, name) {
     if (info.name && name === info.name) return true;
+    if (info.kind === 'photo')
+      return /^(?:WhatsApp[ _-]Image[ _-]\d|IMG[-_]\d{8}-WA\d).*?\.(?:jpe?g|png|webp|heic)$/i.test(
+        name,
+      );
     if (info.kind === 'video')
       return /^(?:WhatsApp[ _-](?:Video|PTV)|(?:PTV|VID)[-_]\d).*?\.(?:mp4|webm|mov|3gp|m4v)$/i.test(
         name,
@@ -902,18 +911,31 @@
     const player = ['voice', 'audio', 'video'].includes(info.kind);
     if (!retry && !info.downloadable) return info.available ? { ...info, fromPlayer: player } : null;
     const unusable = retry && blobs.get(id)?.url;
-    const direct = !menuOnly && downloadControl(row);
-    const action = direct || (await menuDownload(row, token));
+    const doc = info.kind === 'document' && !!info.name;
+    let fetching = doc && loading(row);
+    const direct = !menuOnly && !fetching && downloadControl(row);
+    // The large document card can ignore a scripted click even though its
+    // title says Download. The message menu gives us the original file.
+    const card = doc && direct && direct.querySelector('[data-testid=document-thumb-details]');
+    const preferMenu = !fetching && (!direct || !!card || info.kind === 'photo');
+    const menu = preferMenu && (await menuDownload(row, token));
     await guard(token);
+    let message = row;
     const target = () => {
-      const live = messageById(id);
-      return live && !live.querySelector(viewOnce) ? live : null;
+      if (message?.dataset.id !== id || !panel()?.contains(message)) message = messageById(id);
+      return message && !message.querySelector(viewOnce) ? message : null;
     };
-    if (!target()) return { issue: 'row' };
-    if (!action || !visible(action)) return { issue: 'menu' };
+    const initial = target();
+    if (!initial) return { issue: 'row' };
+    if (doc && loading(initial)) fetching = true;
+    const action = fetching ? null : menu || (direct ? downloadControl(initial) : null);
+    if (!fetching && !visible(action)) return { issue: 'menu' };
     let captured,
       filename,
-      triedMenu = !direct;
+      preview,
+      retried = false,
+      idle = 0,
+      triedMenu = preferMenu;
     function capture(event, a, url, name) {
       if (
         captured ||
@@ -945,7 +967,7 @@
     document.addEventListener('click', onDownload, true);
     window.navigation?.addEventListener('navigate', onNavigate);
     try {
-      press(action);
+      if (action) press(action);
       for (let i = 0; i < 160; i++) {
         await guard(token);
         if (captured) {
@@ -959,30 +981,55 @@
         }
         const live = target();
         if (!live) return { issue: 'row' };
+        const busy = loading(live);
+        idle = busy ? 0 : idle + 1;
+        if (doc && busy) {
+          // The document button cancels the transfer while the spinner is present.
+          fetching = true;
+          await sleep(250);
+          continue;
+        }
         const ready = media(live, id);
+        if (ready.preview) preview = ready;
         if (ready.available && !ready.preview && blobs.get(id)?.url !== unusable)
           return {
             ...ready,
             name: ready.name || info.name,
             fromPlayer: !triedMenu && player,
           };
-        // Some downloads first load a player. Use its message menu once, never Play.
-        if (!triedMenu && i >= 3 && !downloadControl(live) && player) {
+        // A cold document can take two steps. WhatsApp fetches the bytes, then
+        // restores Download on a replacement button. Give auto-save a chance
+        // first and only press a fresh Download for the same named document.
+        if (
+          fetching &&
+          !retried &&
+          idle >= 3 &&
+          ready.kind === 'document' &&
+          ready.name === info.name
+        ) {
+          const save = downloadControl(live);
+          if (save) {
+            retried = true;
+            idle = 0;
+            press(save);
+          }
+        }
+        // Other layouts can leave an inert Download button or load a player.
+        // Use the menu at most once, never Play.
+        const stalled = doc && idle >= 11 && ready.kind === 'document' && ready.name === info.name;
+        if (!triedMenu && (stalled || (player && i >= 3 && !downloadControl(live)))) {
           triedMenu = true;
           const item = await menuDownload(live, token);
           await guard(token);
-          if (item && !captured && visible(item) && target()) press(item);
+          if (item && !captured && visible(item) && target()) {
+            press(item);
+            idle = 0;
+          }
         }
-        if (
-          i >= 28 &&
-          !live.querySelector(
-            '[role=progressbar],[data-testid*=progress],[data-icon*=cancel],[data-testid*=downloading]',
-          )
-        )
-          break;
+        if (idle >= 29) break;
         await sleep(i < 10 ? 120 : 275);
       }
-      return { issue: 'timeout' };
+      return preview || { issue: 'timeout' };
     } finally {
       document.removeEventListener('click', onDownload, true);
       window.navigation?.removeEventListener('navigate', onNavigate);

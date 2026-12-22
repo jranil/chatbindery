@@ -1,4 +1,4 @@
-# ChatBindery 0.2.0
+# ChatBindery 0.3.0
 
 Save WhatsApp conversations on your computer. The archive works offline.
 
@@ -33,7 +33,9 @@ Open `ChatBindery Archive/index.html` to search offline. Each conversation has i
 
 Messages appear newest first. Dates use `YYYY-MM-DD`. Use **WhatsApp date order** for ambiguous input dates. **Contact info** can supply a visible phone number for direct chats. Turn it off in **Backup options** or rescan to refresh numbers.
 
-**Download media and files** is on by default. Check **Gaps** before clearing WhatsApp. For a timeout, retry the chat. If a file is still missing, use **Attach file** to add a local copy. Some images are previews. Older history and view-once media may be unavailable.
+**Download media and files** is on by default. ChatBindery waits for WhatsApp to fetch a document before saving it. Updates retry older document timeouts once. To retry a specific chat, open it and choose **Back up open chat**. Files already saved are skipped.
+
+Check **Gaps** before clearing WhatsApp. Use **Attach file** to add a missing file from your computer. Some images are previews. Older history and view-once media may be unavailable.
 
 ## CSV
 

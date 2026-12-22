@@ -75,6 +75,8 @@
   const extFor = (mime) =>
     ({
       'image/jpeg': 'jpg',
+      'image/heic': 'heic',
+      'image/heif': 'heif',
       'image/webp': 'webp',
       'image/png': 'png',
       'image/gif': 'gif',

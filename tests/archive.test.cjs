@@ -1116,10 +1116,14 @@ test('Stop during a pending media download cancels the queue and keeps a readabl
   assert.equal(s.chats[0].messages[0].files, undefined);
 });
 
-test('unnamed binary downloads use PDF, voice, audio and video headers for the file extension', async () => {
+test('unnamed binary downloads use document, image, audio and video headers for the extension', async () => {
   const s = await setup();
   const samples = [
     ['document', '%PDF-1.7', 'pdf'],
+    ['document', '\xff\xd8\xff\xe1', 'jpg'],
+    ['document', '\0\0\0\x34ftypheic', 'heic'],
+    ['document', '\0\0\0\x18ftypmif1', 'heif'],
+    ['document', '\0\0\0\x18ftypavif', 'avif'],
     ['voice', 'OggS OpusHead', 'ogg'],
     ['audio', 'ID3abc', 'mp3'],
     ['video', '\0\0\0\x18ftypmp42', 'mp4'],
@@ -1138,7 +1142,7 @@ test('unnamed binary downloads use PDF, voice, audio and video headers for the f
     },
     () => {},
   ).run();
-  assert.equal(r.downloaded, 5);
+  assert.equal(r.downloaded, samples.length);
   assert.deepEqual(
     s.chats[0].messages.map((m) => m.files[0].path.split('.').at(-1)),
     samples.map((x) => x[2]),
@@ -1227,6 +1231,64 @@ test('update looks past a saved boundary to repair legacy media, then resumes in
   assert.match(html, /<audio controls/);
   assert.match(html, /<video controls/);
   assert.doesNotMatch(html, /Download option missing|File unavailable/);
+});
+test('update repairs named document timeouts beyond the boundary without repeated deep scans', async () => {
+  const store = await setup();
+  const doc = (name) => ({ ...msg(name, ''), name, kind: 'document', downloadable: true });
+  const image = doc('Camera.JPG.jpeg');
+  const slow = doc('Trip.HEIC');
+  const chat = A.newChat('A', true);
+  chat.messages = [
+    msg('start'),
+    { ...image, fileIssue: 'timeout' },
+    { ...slow, fileIssue: 'timeout' },
+    msg('tail'),
+  ];
+  chat.lastWeb = 'tail';
+  chat.renderedRows = true;
+  await store.commit(chat);
+  const calls = [];
+  async function run(rescan = false) {
+    const base = callFor([[msg('tail')], [image, slow, msg('tail')], [msg('start'), image]], calls);
+    const job = new A.Backup(
+      store,
+      async (op, data) => {
+        if (op === 'download') {
+          calls.push(data.id);
+          if (data.id === slow.id && !rescan) return { issue: 'timeout' };
+          return { available: true, name: data.id };
+        }
+        if (op === 'chunk') return { encoded: btoa('test'), size: 4, mime: 'image/jpeg' };
+        return base(op, data);
+      },
+      () => {},
+    );
+    return job.run(rescan);
+  }
+  store.options.files = false;
+  await run();
+  assert.equal(calls.filter((c) => c === 'page').length, 1);
+  store.options.files = true;
+  calls.length = 0;
+  assert.equal((await run()).downloaded, 1);
+  assert.equal(calls.filter((c) => c === 'page').length, 2);
+  await store.load();
+  assert.equal(A.status(store.chats[0].messages[1]), '');
+  assert.equal(A.status(store.chats[0].messages[2]), 'Download timed out');
+  calls.length = 0;
+  await run();
+  assert.equal(calls.filter((c) => c === 'page').length, 1);
+  assert.equal((await run(true)).downloaded, 1);
+  assert.ok(!calls.includes(image.id));
+  assert.equal(store.chats[0].messages.length, 4);
+  assert.doesNotMatch(A.chatHTML(store.chats[0]), /Download timed out/);
+});
+test('a recovered preview clears a stale timeout and stays labeled as a web image', () => {
+  const photo = { ...msg('photo', ''), kind: 'photo' };
+  const preview = { path: 'preview.jpg', name: 'preview.jpg', preview: true, size: 4 };
+  const [saved] = A.merge([{ ...photo, fileIssue: 'timeout' }], [{ ...photo, files: [preview] }]);
+  assert.equal(saved.fileIssue, undefined);
+  assert.equal(A.status(saved), 'Web image');
 });
 test('a replacement voice note clears the stale missing file and plays by type', () => {
   const before = {

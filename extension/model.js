@@ -87,15 +87,14 @@
     if (before.files?.length || m.files?.length) {
       const files = new Map([...(before.files || []), ...(m.files || [])].map((f) => [f.path, f]));
       out.files = [...files.values()];
-      if (m.files?.some((f) => !f.missing && !f.preview)) {
-        delete out.fileIssue;
-        if (
-          before.files?.length === 1 &&
-          before.files[0].missing &&
-          ['voice', 'audio', 'video'].includes(m.kind)
-        )
-          out.files = out.files.filter((f) => !f.missing);
-      }
+      if (out.files.some((f) => !f.missing)) delete out.fileIssue;
+      if (
+        before.files?.length === 1 &&
+        before.files[0].missing &&
+        ['voice', 'audio', 'video'].includes(m.kind) &&
+        m.files?.some((f) => !f.missing && !f.preview)
+      )
+        out.files = out.files.filter((f) => !f.missing);
     }
     if (out.files?.length || out.body || out.kind) out.unknown = false;
     return out;
@@ -172,7 +171,7 @@
     if (m.kind && !m.files?.length) {
       if (m.kind === 'view once') return 'View once · skipped';
       if (m.fileIssue === 'control' || m.fileIssue === 'menu') return 'Download option missing';
-      if (m.fileIssue === 'timeout') return 'Download timed out';
+      if (m.fileIssue === 'timeout' || m.fileIssue === 'retry-timeout') return 'Download timed out';
       if (m.fileIssue === 'row') return 'Message no longer visible';
       if (m.fileIssue === 'read') return 'Could not read file';
       return 'File unavailable';

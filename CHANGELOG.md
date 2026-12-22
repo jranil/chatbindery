@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.3.0
+
+- Fixed document timeouts by using **Download** in the message menu when the file card does not save the original.
+- Wait for active transfers and handle documents that need a second click. Photo previews stay labeled **Web image**.
+- **Update backup** retries older document timeouts once. **Back up open chat** retries missing files in one conversation.
+- Recognize JPEG, HEIC, HEIF and AVIF files when WhatsApp omits the file type.
+
 ## 0.2.0
 
 - **Obsidian export** creates a portable folder with a linked index, contacts, chat and group notes, and local attachments. Repeat exports keep edited notes.

@@ -56,11 +56,18 @@
   function fileType(data, kind) {
     const header = String.fromCharCode(...data.subarray(0, 12));
     if (header.startsWith('%PDF-')) return 'application/pdf';
+    if (header.startsWith('\xff\xd8\xff')) return 'image/jpeg';
     if (header.startsWith('OggS')) return 'audio/ogg';
     if (header.startsWith('RIFF') && header.endsWith('WAVE')) return 'audio/wav';
     if (header.startsWith('ID3')) return 'audio/mpeg';
     const audio = kind === 'voice' || kind === 'audio';
-    if (header.slice(4, 8) === 'ftyp') return audio ? 'audio/mp4' : 'video/mp4';
+    if (header.slice(4, 8) === 'ftyp') {
+      const brand = header.slice(8, 12);
+      if (/^(heic|heix|hevc|hevx)$/.test(brand)) return 'image/heic';
+      if (/^(mif1|msf1)$/.test(brand)) return 'image/heif';
+      if (/^(avif|avis)$/.test(brand)) return 'image/avif';
+      return audio ? 'audio/mp4' : 'video/mp4';
+    }
     if (header.startsWith('\x1a\x45\xdf\xa3')) return audio ? 'audio/webm' : 'video/webm';
     return '';
   }
@@ -91,11 +98,11 @@
   }
   const needsFile = (m) =>
     m.kind && m.kind !== 'view once' && !m.files?.some((f) => !f.missing && !f.preview);
-  // Older readers did not try the message context menu. Give those gaps
-  // one more pass, including notes behind the last incremental checkpoint.
+  // Give older menu and two-stage document failures one more pass beyond
+  // the incremental checkpoint. Further retries are explicit.
   const missedMedia = (m) =>
     ((!m.fileIssue || m.fileIssue === 'control') && ['voice', 'audio', 'video'].includes(m.kind)) ||
-    (m.kind === 'document' && !m.name && m.fileIssue === 'timeout');
+    (m.kind === 'document' && m.fileIssue === 'timeout');
   function alreadySaved(chats, item, options) {
     if (!item.previewKey || item.unread || item.duplicate) return false;
     const matches = chats.filter((c) => c.source === 'web' && c.name === item.name);
@@ -426,6 +433,12 @@
             attempted.add(m.id);
             await this.attachment(c, row, progress);
             this.active.signal.throwIfAborted();
+            if (
+              row.kind === 'document' &&
+              row.fileIssue === 'timeout' &&
+              (saved?.fileIssue === 'timeout' || saved?.fileIssue === 'retry-timeout')
+            )
+              row.fileIssue = 'retry-timeout';
             if (row.files) downloaded++;
           }
           if (prior?.files && !m.name) row.name = prior.name;

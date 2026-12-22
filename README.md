@@ -13,7 +13,7 @@ A free Chrome extension that saves WhatsApp chats, groups and attachments to a l
 3. Choose **Load unpacked** and select the folder containing `manifest.json`. For a Git checkout, select [extension/](extension/).
 4. Open ChatBindery from the toolbar and choose a private backup folder.
 
-To upgrade, replace the extension files, close the panel and click **Reload** in Chrome. Reconnect your existing backup folder.
+To upgrade, close the panel, replace the extension files and click **Reload** in Chrome. Reconnect your existing backup folder. To retry missing documents in one conversation, open it in WhatsApp Web and choose **Back up open chat**.
 
 ## Back up
 

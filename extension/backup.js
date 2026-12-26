@@ -184,10 +184,7 @@
       return false;
     return !c.messages.some(
       (m) =>
-        m.cut ||
-        m.unknown ||
-        m.files?.some((f) => f.missing) ||
-        (options.files && needsFile(m) && !m.files?.some((f) => f.preview)),
+        m.cut || m.unknown || m.files?.some((f) => f.missing) || (options.files && A.retryable(m)),
     );
   }
   class Backup {
@@ -329,8 +326,10 @@
         if (row.downloadable || retry || upgradePreview) {
           let ready = await this.read('download', {
             id: row.id,
+            ...(row.albumIndex != null && { albumIndex: row.albumIndex }),
             retry: !!(retry || upgradePreview),
           });
+          if (ready?.albumSize) row.albumSize = ready.albumSize;
           if (ready?.available && !(upgradePreview && ready.preview)) {
             blob = await readFile();
             // A direct download can reveal a streaming player instead of a file.
@@ -367,6 +366,10 @@
       if (row.kind === 'file') row.kind = A.kind(row.name || '', blob.type);
       const lost = saved?.files?.filter((f) => f.missing && !f.preview);
       const expected = !row.preview && lost?.length === 1 ? A.expectedHash(lost[0]) : '';
+      if (row.albumIndex != null && row.preview && expected) {
+        row.fileIssue = 'unavailable';
+        return;
+      }
       const file = await this.store.put(c, blob, row, expected, signal);
       if (!file) {
         row.fileIssue = 'changed';
@@ -374,6 +377,50 @@
       }
       row.files = [file];
       row.name ||= row.files[0].name;
+    }
+    async album(c, row, progress, saved, checkpoint) {
+      const slots = saved?.albumSize ? A.albumSlots(saved) : [];
+      // The viewer may have reported more photos than the collapsed grid.
+      row.albumSize = Math.max(row.albumSize, slots.length);
+      const originals = this.plan.mode === 'retry' && this.plan.previews;
+      // A saved file belongs to one tile only. Sequential reads keep blob
+      // transfers and Download events scoped to a single item at a time.
+      row.files = [];
+      let attempted = false;
+      try {
+        for (let i = 0; i < row.albumSize; i++) {
+          this.active.signal.throwIfAborted();
+          const previous = slots[i];
+          if (previous && !previous.missing && !(previous.preview && originals)) continue;
+          attempted = true;
+          const part = {
+            id: row.id,
+            kind: 'photo',
+            albumIndex: i,
+            downloadable: true,
+            preview: !!previous?.preview,
+            reuse: saved?.files,
+          };
+          await this.attachment(
+            c,
+            part,
+            progress + ' · Album ' + (i + 1) + ' / ' + row.albumSize,
+            previous && { files: [previous] },
+          );
+          if (part.albumSize > row.albumSize && part.albumSize <= 1000)
+            row.albumSize = part.albumSize;
+          const file = part.files?.[0];
+          if (file) {
+            row.files = [...row.files, { ...file, albumIndex: i }];
+            await checkpoint();
+          } else {
+            row.fileIssue = part.fileIssue || 'unavailable';
+            A.record(this.report, A.fileCause(row));
+          }
+        }
+      } finally {
+        if (attempted && !this.active.signal.aborted) await this.read('closeAlbum');
+      }
     }
     async repair(chat, progress) {
       let c = chat;
@@ -405,6 +452,23 @@
           const saved = targets.get(m.id);
           if (!saved || m.unknown || m.kind === 'view once') continue;
           this.active.signal.throwIfAborted();
+          if (m.albumSize) {
+            const patch = { ...saved, kind: 'album', albumSize: m.albumSize };
+            const save = () => {
+              const [next] = A.merge([saved], [patch]);
+              changes.set(m.id, next);
+              return next;
+            };
+            await this.album(c, patch, progress, saved, async () => {
+              save();
+              if (++downloaded % 8 === 0) await this.flush();
+            });
+            const next = save();
+            targets.delete(m.id);
+            if (!A.retryable(next, this.plan.previews)) recovered++;
+            continue;
+          }
+          if (saved.albumSize) continue;
           const row = { ...m, kind: m.kind || saved.kind, name: m.name || saved.name };
           if (row.downloadable || row.available) await this.attachment(c, row, progress, saved);
           // Only merge attachment fields for an exact archived ID. Leave text, dates,
@@ -549,14 +613,16 @@
           head = batch.map((m) => m.id).slice(-12);
           if (!t.openChat) c.archived = t.area === 'archived';
           existing = new Map(c.messages.map((m) => [m.id, m]));
+          // Older versions stored an album as a single photo. Check those
+          // rows once for explicitly selected chats, even past the last backup.
+          const checkPhotos = !c.albumsChecked && (t.openChat || this.plan.mode === 'picked');
           if (this.store.options.files)
             retryFiles = new Set(
               c.messages
                 .filter(
                   (m) =>
-                    needsFile(m) &&
-                    !m.files?.some((f) => f.preview) &&
-                    (t.openChat || missedMedia(m)),
+                    (checkPhotos && m.kind === 'photo') ||
+                    (A.retryable(m) && (t.openChat || missedMedia(m))),
                 )
                 .map((m) => m.id),
             );
@@ -611,14 +677,28 @@
           const prior = seen.get(m.id);
           if (prior && m.unknown && (prior.body || prior.kind || prior.files?.length)) continue;
           const row = { ...prior, ...m };
+          if (prior?.albumSize && prior.albumSize > (row.albumSize || 0)) {
+            row.albumSize = prior.albumSize;
+            row.kind = 'album';
+          }
           if (prior?.body && (!m.body || (m.cut && !prior.cut))) {
             row.body = prior.body;
             row.cut = prior.cut;
           }
           if (!m.sender && prior?.sender) row.sender = prior.sender;
-          if (
+          if (m.albumSize && !attempted.has(m.id)) {
+            attempted.add(m.id);
+            if (!this.store.options.files) row.fileIssue = 'disabled';
+            else {
+              seen.set(m.id, row);
+              await this.album(c, row, progress, saved, async () => {
+                if (++downloaded - savedAt >= 8) await checkpoint(freshRows(batch));
+              });
+            }
+          } else if (
             this.store.options.files &&
             (m.available || m.downloadable) &&
+            !saved?.albumSize &&
             m.kind !== 'view once' &&
             !attempted.has(m.id) &&
             !saved?.files?.some((f) => !f.missing && (!f.preview || (m.preview && !m.downloadable)))
@@ -718,6 +798,12 @@
       const fresh = freshRows();
       const before = c.messages.length;
       c.messages = A.merge(c.messages, fresh);
+      if (
+        !partial &&
+        this.store.options.files &&
+        (!boundary || rescan || t.openChat || this.plan.mode === 'picked')
+      )
+        c.albumsChecked = true;
       // A note that disappeared from Web must not force every subsequent
       // update back to the top. An explicit rescan still retries it.
       if (!partial && retryFiles?.size)
@@ -745,6 +831,7 @@
         baseline.archived === c.archived &&
         baseline.phone === c.phone &&
         baseline.profileChecked === c.profileChecked &&
+        baseline.albumsChecked === c.albumsChecked &&
         baseline.previewKey === c.previewKey &&
         baseline.renderedRows === c.renderedRows &&
         baseline.lastWeb === c.lastWeb &&

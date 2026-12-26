@@ -73,6 +73,34 @@
       return { ...row, at: at || [m.day, m.time].filter(Boolean).join(' ') };
     });
   }
+  // A thumbnail is not necessarily the first picture in an album. Older archives
+  // have no position for it. Match by content, never by its place in files[].
+  function albumSlots(m) {
+    const slots = Array(m.albumSize).fill(null);
+    for (const f of m.files || []) {
+      if (Number.isInteger(f.albumIndex) && f.albumIndex >= 0 && f.albumIndex < slots.length)
+        slots[f.albumIndex] = f;
+    }
+    return slots;
+  }
+  function mergeAlbum(before, m) {
+    const size = Math.max(before.albumSize || 0, m.albumSize || 0);
+    const slots = albumSlots({ ...before, albumSize: size });
+    const extras = new Map();
+    for (const f of [...(before.files || []), ...(m.files || [])]) {
+      const i = f.albumIndex;
+      if (i == null) extras.set(f.path, f);
+      else if (!slots[i] || (!f.missing && (!f.preview || slots[i].preview))) slots[i] = f;
+    }
+    const indexed = slots.filter(Boolean);
+    const complete = slots.every((f) => f && !f.preview && !f.missing);
+    const remaining = [...extras.values()].filter(
+      (f) =>
+        !(f.preview && complete) &&
+        !indexed.some((item) => item.path === f.path || (f.hash && item.hash === f.hash)),
+    );
+    return [...indexed, ...remaining];
+  }
   function upgrade(before, m) {
     const keepBody =
       before.body &&
@@ -92,7 +120,13 @@
     if (keepBody) out.cut = before.cut;
     if (before.body && out.body && before.body !== out.body)
       out.previous = unique([...(before.previous || []), before.body]);
-    if (before.files?.length || m.files?.length) {
+    if (before.albumSize || m.albumSize) {
+      out.kind = 'album';
+      out.albumSize = Math.max(before.albumSize || 0, m.albumSize || 0);
+      out.files = mergeAlbum(before, m);
+      delete out.name;
+      if (albumSlots(out).every((f) => f && !f.missing)) delete out.fileIssue;
+    } else if (before.files?.length || m.files?.length) {
       const files = new Map([...(before.files || []), ...(m.files || [])].map((f) => [f.path, f]));
       out.files = [...files.values()];
       if (out.files.some((f) => !f.missing)) delete out.fileIssue;
@@ -167,7 +201,19 @@
           !m?.id ||
           typeof m.id !== 'string' ||
           typeof m.body !== 'string' ||
-          (m.files && (!Array.isArray(m.files) || !m.files.every(validFile))),
+          (m.albumSize != null &&
+            (!Number.isInteger(m.albumSize) || m.albumSize < 1 || m.albumSize > 1000)) ||
+          (m.files &&
+            (!Array.isArray(m.files) ||
+              !m.files.every(validFile) ||
+              m.files.some(
+                (f) =>
+                  f.albumIndex != null &&
+                  (!m.albumSize ||
+                    !Number.isInteger(f.albumIndex) ||
+                    f.albumIndex < 0 ||
+                    f.albumIndex >= m.albumSize),
+              ))),
       ) ||
       new Set(c.messages.map((m) => m.id)).size !== c.messages.length
     )
@@ -194,6 +240,19 @@
     if (m.files?.some((f) => f.unverified)) return 'No saved checksum';
     if (m.unknown && !m.kind && !m.body && !m.files?.length) return 'Unsupported message';
     if (m.cut) return 'Shortened text';
+    if (m.albumSize) {
+      const slots = albumSlots(m);
+      const count = slots.filter(Boolean).length;
+      if (count < slots.length)
+        return (
+          count +
+          ' of ' +
+          slots.length +
+          ' album files saved' +
+          (m.fileIssue === 'disabled' ? ' · Downloads turned off' : '')
+        );
+      if (slots.some((f) => f.preview)) return 'Album contains previews';
+    }
     if (m.kind && !m.files?.length) {
       if (m.kind === 'view once') return 'View once · skipped';
       if (m.fileIssue === 'control' || m.fileIssue === 'menu') return 'Download option missing';
@@ -259,6 +318,7 @@
     component,
     safePart,
     normalize,
+    albumSlots,
     merge,
     newChat,
     validate,

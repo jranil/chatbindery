@@ -15,7 +15,7 @@ Free and open source. Use WhatsApp Web or import a chat from your phone. No API 
 | [CSV](extension/README.md#export-whatsapp-messages-and-contacts-to-csv) | Messages, search results or contacts with available phone numbers in UTF-8. |
 | [Markdown for Obsidian](extension/README.md#open-whatsapp-chats-in-obsidian) | A vault with one note per chat, a contacts index and linked attachments. |
 
-Each backup includes HTML, JSON and a `files/` folder per chat for available photos, audio, videos and documents. Use **Export** for CSV or Obsidian.
+Each backup includes HTML, JSON and a `files/` folder per chat for available photos, [albums](extension/README.md#back-up-photo-albums), audio, videos and documents. Use **Export** for CSV or Obsidian.
 
 ## Install in Chrome
 

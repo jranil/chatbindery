@@ -16,10 +16,11 @@ Use Node.js 22.6 or later and PowerShell 7. The extension has no runtime depende
 | `npm run build` | JavaScript syntax, tests and every file in `dist/ChatBindery.zip` |
 | `npm run dev` | Starts the [local test chat](http://127.0.0.1:41790/tests/folder.html?recovery) with fictional messages |
 | `node tests/media.browser.cjs` | Downloads, offline playback, CSV, Obsidian and file repair |
+| `node tests/album.browser.cjs` | Photo albums, hidden photos, previews and repeat updates |
 | `node tests/resume.browser.cjs` | Closing and reopening the side panel during a group backup |
 | `npm run store` | Regenerates screenshots from fictional data |
 
-The two browser tests use Chrome and Playwright. Install the test runner with `npm install --no-save --package-lock=false playwright`. They use local test pages and a separate browser profile.
+The browser tests use Chrome and Playwright. Install the test runner with `npm install --no-save --package-lock=false playwright`. They use local test pages and a separate browser profile.
 
 ## Submit a change
 

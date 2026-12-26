@@ -365,7 +365,13 @@
         throw Error('File unavailable. Check the backup folder.');
       return file;
     }
-    async put(c, blob, { name, kind, preview = false, mime = blob.type }, expected = '', signal) {
+    async put(
+      c,
+      blob,
+      { name, kind, preview = false, mime = blob.type, reuse },
+      expected = '',
+      signal,
+    ) {
       const dir = await sub(await this.folder(c, true), 'files', true);
       const check = () => signal?.throwIfAborted();
       const hash = await A.fileHash(blob, check);
@@ -382,7 +388,10 @@
         )
       )
         file += '.bin';
-      let path = hash.slice(0, 16) + '-' + file;
+      // An album upgrade can give the same bytes a new WhatsApp filename.
+      // Keep the verified path and let save() recheck the existing contents.
+      let path =
+        reuse?.find((f) => f.hash === hash && !f.missing)?.path || hash.slice(0, 16) + '-' + file;
       async function save() {
         for (let i = 0; i < 100; i++) {
           check();

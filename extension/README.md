@@ -1,4 +1,4 @@
-# ChatBindery 0.3.5 — WhatsApp backup and export guide
+# ChatBindery 0.3.6 — WhatsApp backup and export guide
 
 Save conversations from WhatsApp Web or [import a chat from your phone](#import-a-whatsapp-chat-from-your-phone). Both methods create a searchable folder on your computer.
 
@@ -31,6 +31,12 @@ Use **Backup options → Default chats** to exclude conversations. ChatBindery s
 Media downloads and phone number lookup are on by default. Numbers come from visible contact details in direct chats. Set **WhatsApp date order** for ambiguous input dates.
 
 Updates check unread chats first and can skip chats with unchanged previews. Choose **Rescan older messages and files** to check earlier history.
+
+### Back up photo albums
+
+ChatBindery opens the photo viewer to download each picture. Leave it open during the scan. The archive keeps the photos in order with one caption. **Gaps** lists incomplete albums and previews.
+
+If an earlier version saved only one photo, open the chat and choose **Back up open chat**. To check all chats, use **Backup options → Rescan older messages and files**. Once the album is indexed, **Retry missing files** targets individual photos.
 
 ### Resume an interrupted backup
 

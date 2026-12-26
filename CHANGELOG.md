@@ -1,5 +1,11 @@
 # ChatBindery release notes
 
+## 0.3.6
+
+- Fixed photo albums saving only one image. Each album keeps one caption and an ordered list of files.
+- Retry missing photos individually. If WhatsApp Web offers only a preview, the archive labels it.
+- To repair an older backup, open the affected chat and choose **Back up open chat**. For all chats, use **Backup options → Rescan older messages and files**.
+
 ## 0.3.5
 
 - Verify saved attachments and transcripts offline. **Check files** separates missing or damaged files from messages that never downloaded.

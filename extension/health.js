@@ -2,14 +2,18 @@
   'use strict';
   const A = Archive;
   const needsFile = (m) =>
-    !!m.kind && m.kind !== 'view once' && !m.files?.some((f) => !f.missing && !f.preview);
+    m.albumSize
+      ? A.albumSlots(m).some((f) => !f || f.missing || f.preview)
+      : !!m.kind && m.kind !== 'view once' && !m.files?.some((f) => !f.missing && !f.preview);
   const retryable = (m, previews = false) =>
     needsFile(m) &&
     !m.id.startsWith('file:') &&
     !m.id.startsWith('export:') &&
     (previews ||
-      !m.files?.some((f) => f.preview && !f.missing) ||
-      m.files.some((f) => !f.preview && f.missing));
+      (m.albumSize
+        ? A.albumSlots(m).some((f) => !f || f.missing)
+        : !m.files?.some((f) => f.preview && !f.missing) ||
+          m.files.some((f) => !f.preview && f.missing)));
 
   const reasons = {
     absent: 'Saved file missing. Restore it or retry the download.',
@@ -109,9 +113,12 @@
           if (retryable(m)) counts.retry++;
           else counts.previewOnly++;
         }
-        if (needsFile(m) && !m.files?.length) {
-          counts.unsaved++;
-          add(fileCause(m));
+        const unsaved = m.albumSize
+          ? A.albumSlots(m).filter((f) => !f).length
+          : Number(needsFile(m) && !m.files?.length);
+        if (unsaved) {
+          counts.unsaved += unsaved;
+          for (let i = 0; i < unsaved; i++) add(fileCause(m));
         }
         for (const f of m.files || []) {
           if (paths.has(f.path)) continue;
@@ -146,7 +153,7 @@
     if (store?.damaged?.size) current.issues.transcript = store.damaged.size;
     const codes = new Set([...Object.keys(current.issues), ...Object.keys(causes)]);
     return {
-      version: '0.3.5',
+      version: '0.3.6',
       ...current,
       explanations: Object.fromEntries([...codes].map((key) => [key, reasons[key]])),
       lastVerification: store?.verification

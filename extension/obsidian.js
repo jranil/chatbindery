@@ -167,7 +167,8 @@
           }
           const issue = A.status(m);
           if (issue && !['File missing', 'Web image'].includes(issue)) {
-            if (m.kind && !m.files?.length && m.kind !== 'view once') result.missing++;
+            if (m.albumSize) result.missing += A.albumSlots(m).filter((f) => !f).length;
+            else if (m.kind && !m.files?.length && m.kind !== 'view once') result.missing++;
             lines.push('', [m.kind, m.name, issue].filter(Boolean).map(inline).join(' · '));
           }
           lines.push('');
